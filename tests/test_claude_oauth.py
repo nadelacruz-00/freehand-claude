@@ -118,6 +118,13 @@ def test_login_claude_makes_the_subscription_the_default(monkeypatch, isolated_h
     assert seen == {"provider": providers.ANTHROPIC, "extra": {"model": "claude-opus-5-5", "auth": "claude"}}
 
 
+def test_the_identity_block_leaves_room_in_the_cache_budget():
+    messages = [{"role": "user", "content": [{"type": "text", "text": str(i)}]} for i in range(10)]
+    assert len(providers.Anthropic.cache_points([2, 4, 6, 8], messages)) == 3
+    # the OAuth system prompt carries one cache_control block of its own
+    assert len(providers.Anthropic.cache_points([2, 4, 6, 8], messages, reserved=1)) == 2
+
+
 def test_a_connection_is_ready_with_the_claude_sign_in(isolated_home):
     from freehand import connections
 

@@ -1305,7 +1305,7 @@ class Anthropic:
         return added
 
     @staticmethod
-    def cache_points(ends: list[int], messages: list[dict[str, Any]]) -> list[int]:
+    def cache_points(ends: list[int], messages: list[dict[str, Any]], reserved: int = 0) -> list[int]:
         """Messages that get an explicit prompt-cache breakpoint: where each of the last three requests ended.
 
         The top-level automatic breakpoint caches every request whole, but a read only finds an entry written at an
@@ -1321,8 +1321,8 @@ class Anthropic:
             last = c[-1]
             return (isinstance(last, dict) and last.get("type") not in ("thinking", "redacted_thinking")
                     and not (last.get("type") == "text" and not last.get("text")) and "cache_control" not in last)
-        used = sum(1 for m in messages if isinstance(m.get("content"), list)
-                   for b in m["content"] if isinstance(b, dict) and "cache_control" in b)
+        used = reserved + sum(1 for m in messages if isinstance(m.get("content"), list)
+                              for b in m["content"] if isinstance(b, dict) and "cache_control" in b)
         points: list[int] = []
         for end in sorted(set(ends), reverse=True):
             if len(points) >= CACHE_BREAKPOINTS - 1 - used:
@@ -1466,7 +1466,7 @@ class Anthropic:
         client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
                                   timeout=response_timeout(agent), oauth=oauth)
         params = self.params(agent, oauth)
-        points = self.cache_points(agent.request_ends, params["messages"])
+        points = self.cache_points(agent.request_ends, params["messages"], 1 if oauth else 0)
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
         try:
