@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Freehand",
+  "mainBinaryName": "freehand-desktop",
+  "version": "../package.json",
+  "identifier": "com.microsoft.freehand",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "macOSPrivateApi": true,
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "publisher": "Microsoft Corporation",
+    "copyright": "Copyright (c) Microsoft Corporation",
+    "shortDescription": "A local-first AI workbench",
+    "longDescription": "A local-first AI workbench with a bundled Freehand CLI.",
+    "homepage": "https://github.com/microsoft/FreeHand",
+    "createUpdaterArtifacts": false,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "conflicts": [
+          "freehand-desktop"
+        ],
+        "replaces": [
+          "freehand-desktop"
+        ],
+        "provides": [
+          "freehand-desktop"
+        ]
+      }
+    },
+    "macOS": {
+      "entitlements": "../build/entitlements.mac.plist",
+      "minimumSystemVersion": "11.0",
+      "hardenedRuntime": true
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/microsoft/FreeHand/releases/latest/download/latest.json"
+      ],
+      "pubkey": ""
+    }
+  }
+}

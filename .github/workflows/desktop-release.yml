@@ -18,20 +18,30 @@ jobs:
 
   package:
     needs: checks
-    timeout-minutes: 45
-    permissions:
-      contents: write
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, ubuntu-24.04]
+        include:
+          - { os: macos-15, label: macos-arm64, bundles: "app,dmg", updater: darwin-aarch64 }
+          - { os: macos-15-intel, label: macos-x64, bundles: "app,dmg", updater: darwin-x86_64 }
+          - { os: ubuntu-24.04, label: linux-x64, bundles: "deb,appimage", updater: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, label: linux-arm64, bundles: "deb", updater: linux-aarch64 }
+          - { os: windows-2025, label: windows-x64, bundles: "nsis,msi", updater: windows-x86_64 }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     env:
-      CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-      CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_CERTIFICATE: ${{ secrets.MAC_CSC_LINK }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.MAC_SIGNING_IDENTITY }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # update signatures (minisign): without the key the installers build, but no update feed is produced
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
@@ -40,6 +50,12 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: rustup update stable && rustup default stable
       - run: uv sync --locked
       - run: npm ci
         working-directory: desktop
@@ -56,8 +72,9 @@ jobs:
       - name: Require macOS signing credentials
         if: runner.os == 'macOS' && !inputs.allow_unsigned
         run: |
-          test -n "$CSC_LINK" && test -n "$CSC_KEY_PASSWORD" || { echo 'Missing signing certificate'; exit 1; }
-          test -n "$APPLE_API_KEY_ID" && test -n "$APPLE_API_ISSUER" || {
+          test -n "$APPLE_CERTIFICATE" && test -n "$APPLE_CERTIFICATE_PASSWORD" && test -n "$APPLE_SIGNING_IDENTITY" \
+            || { echo 'Missing signing certificate'; exit 1; }
+          test -n "$APPLE_API_KEY" && test -n "$APPLE_API_ISSUER" || {
             echo 'Missing notarization credentials'; exit 1;
           }
       - name: Install notarization key
@@ -68,30 +85,53 @@ jobs:
           test -n "$APPLE_API_KEY_CONTENT" || exit 1
           key="$RUNNER_TEMP/notarize.p8"
           (umask 077; printf '%s' "$APPLE_API_KEY_CONTENT" > "$key")
-          echo "APPLE_API_KEY=$key" >> "$GITHUB_ENV"
+          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
       - name: Build self-contained CLI and installers
         working-directory: desktop
         run: |
           npm run bundle:cli
-          extra=""
+          extra='{}'
           if [ '${{ inputs.allow_unsigned }}' = 'true' ]; then
-            unset CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER
             if [ '${{ runner.os }}' = 'macOS' ]; then
-              extra="--config.mac.identity=- --config.mac.notarize=false --config.mac.hardenedRuntime=false"
+              extra='{"bundle":{"macOS":{"signingIdentity":"-","hardenedRuntime":false}}}'
             fi
           fi
-          if [ '${{ inputs.publish }}' = 'true' ]; then
-            npx electron-builder --publish always $extra
+          updater='{}'
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TAURI_UPDATER_PUBKEY" ]; then
+            updater=$(node -e 'console.log(JSON.stringify({bundle: {createUpdaterArtifacts: true},
+              plugins: {updater: {pubkey: process.env.TAURI_UPDATER_PUBKEY}}}))')
           else
-            npx electron-builder --publish never $extra
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
+          npx tauri build --config src-tauri/tauri.bundle.json --config "$extra" --config "$updater" \
+            --bundles '${{ matrix.bundles }}'
+          python ../.github/scripts/desktop_release.py collect target/release/bundle release \
+            '${{ matrix.label }}' '${{ matrix.updater }}'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Freehand-${{ matrix.os }}
-          path: |
-            desktop/dist/*.dmg
-            desktop/dist/*.zip
-            desktop/dist/*.AppImage
-            desktop/dist/*.deb
-            desktop/dist/*.yml
-            desktop/dist/*.blockmap
+          name: Freehand-${{ matrix.label }}
+          path: desktop/release/*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Create a draft release with every installer and the update feed
+        run: |
+          gh run download '${{ github.run_id }}' --dir release
+          version=$(node -p "require('./desktop/package.json').version")
+          python .github/scripts/desktop_release.py manifest release "$version" '${{ github.repository }}'
+          files=$(find release -type f ! -name '*.updater.json')
+          gh release view "v$version" > /dev/null 2>&1 \
+            || gh release create "v$version" --draft --title "Freehand $version" --notes "Freehand $version"
+          gh release upload "v$version" $files --clobber

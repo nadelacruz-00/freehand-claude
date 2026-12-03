@@ -65,8 +65,8 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 ## Install
 
 Supported platforms: **macOS and Linux**. The CLI and web interface also run in Linux under WSL2.
-**Native Windows: coming soon.** Desktop builds target macOS (Apple Silicon and Intel) and Linux (x64);
-see [desktop/README.md](desktop/README.md) for build details.
+**Native Windows CLI: coming soon.** Desktop builds target macOS (Apple Silicon and Intel), Linux (x64 and arm64)
+and Windows x64 (preview); see [desktop/README.md](desktop/README.md) for build details.
 
 On macOS or Linux:
 
@@ -120,12 +120,12 @@ published yet, drag **Freehand.app** into **Applications** and clear the quarant
 xattr -cr /Applications/Freehand.app
 ```
 
-Or build it from source (Node 22.12 or later, and `freehand` from [Install](#install)):
+Or build it from source (Node 22.12 or later, stable Rust, and `freehand` from [Install](#install)):
 
 ```bash
 git clone https://github.com/microsoft/FreeHand.git && cd FreeHand/desktop
 npm install
-npm run app        # builds desktop/dist/mac-arm64/Freehand.app; `npm start` runs it without building
+npm run app        # builds the app in desktop/target/release/; `npm start` runs it without building
 ```
 
 Sign in from the app, or with `freehand login`. More in [desktop/README.md](desktop/README.md),

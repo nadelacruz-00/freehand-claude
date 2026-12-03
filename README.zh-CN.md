@@ -65,7 +65,7 @@ Freehand 得分最高、成本最低，平均耗时也最短。
 ## 安装
 
 支持平台：**macOS 和 Linux**。命令行和 Web 界面也可在 WSL2 的 Linux 环境中运行。
-**原生 Windows：coming soon（即将支持）。** 桌面构建面向 macOS（Apple Silicon 和 Intel）及 Linux（x64），
+**原生 Windows 命令行：coming soon（即将支持）。** 桌面构建面向 macOS（Apple Silicon 和 Intel）、Linux（x64 和 arm64）及 Windows x64（预览），
 构建说明见 [desktop/README.md](desktop/README.md)。
 
 在 macOS 或 Linux 上安装：
@@ -118,12 +118,12 @@ freehand web              # 在浏览器中打开同样的会话
 xattr -cr /Applications/Freehand.app
 ```
 
-也可以从源码构建（需要 Node 22.12 及以上，以及按[安装](#安装)装好的 `freehand`）：
+也可以从源码构建（需要 Node 22.12 及以上、稳定版 Rust，以及按[安装](#安装)装好的 `freehand`）：
 
 ```bash
 git clone https://github.com/microsoft/FreeHand.git && cd FreeHand/desktop
 npm install
-npm run app        # 构建 desktop/dist/mac-arm64/Freehand.app；用 `npm start` 可以不构建直接运行
+npm run app        # 在 desktop/target/release/ 构建应用；用 `npm start` 可以不构建直接运行
 ```
 
 在应用里登录，或使用 `freehand login`。更多说明见 [desktop/README.md](desktop/README.md)、

@@ -18,6 +18,9 @@ def test_runtime_and_desktop_versions_match_the_package():
     assert package["version"] == freehand.__version__
     assert lock["version"] == freehand.__version__
     assert lock["packages"][""]["version"] == freehand.__version__
+    for crate in ("core", "src-tauri"):
+        manifest = (desktop / crate / "Cargo.toml").read_text()
+        assert f'\nversion = "{freehand.__version__}"\n' in manifest, crate
 
 
 def test_update_uses_the_installer(tmp_path):

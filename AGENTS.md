@@ -19,7 +19,7 @@ uv run pytest -q tests/test_runtime.py -k <name>   # one test
   (`from __future__ import annotations` is what makes the type hints work).
 - `src/freehand/`: the command line and the interactive interface (prompt_toolkit, rich), Python 3.10+.
 - `src/freehand/control.py`, `server.py`, `web/`: the browser interface (`freehand web`). Standard library and plain
-  JavaScript, no build step and no dependency. `desktop/` is an Electron shell around it and holds no agent code.
+  JavaScript, no build step and no dependency. `desktop/` is a Tauri shell around it and holds no agent code.
 - `src/freehand/mcp.py`: the MCP client behind `freehand mcp`. Servers are reached from bash; they are never turned
   into tools of the model.
 - `src/freehand/prompt.md`: the system prompt.

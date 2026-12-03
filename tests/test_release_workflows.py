@@ -48,23 +48,18 @@ def test_shared_checks_cover_supported_platforms_browser_runtime_install_and_dep
     positions = [dependencies.index(command) for command in commands]
     assert positions == sorted(positions)
     assert "--omit" not in dependencies
+    assert "cargo test --locked -p freehand-desktop-core" in dependencies
+    assert "cargo check --locked -p freehand-desktop" in dependencies
     assert "continue-on-error" not in source
 
 
-def test_lockfile_excludes_the_reported_vulnerable_build_dependencies():
+def test_the_desktop_lockfiles_hold_tauri_and_no_electron():
     lock = json.loads((ROOT / "desktop" / "package-lock.json").read_text())
-    seen = set()
-    for path, package in lock["packages"].items():
-        name = path.rsplit("/", 1)[-1]
-        if name not in ("minimatch", "cross-spawn"):
-            continue
-        seen.add(name)
-        version = tuple(int(part) for part in package["version"].split("."))
-        if name == "cross-spawn":
-            assert version >= (7, 1, 0), (path, version)
-        else:
-            assert version < (7, 0, 0) or version >= (11, 0, 1), (path, version)
-    assert seen == {"minimatch", "cross-spawn"}
+    names = {path.rsplit("node_modules/", 1)[-1] for path in lock["packages"]}
+    assert "@tauri-apps/cli" in names
+    assert not {name for name in names if "electron" in name}
+    cargo = (ROOT / "desktop" / "Cargo.lock").read_text()
+    assert 'name = "tauri"' in cargo and 'name = "freehand-desktop-core"' in cargo
 
 
 def test_desktop_build_node_requirement_matches_the_toolchain_and_docs():
@@ -92,20 +87,11 @@ def test_workflows_declare_least_privilege_permissions_and_pin_third_party_actio
                     continue
                 assert sha_ref.search(stripped), (path.name, stripped)
     desktop_release = (WORKFLOWS / "desktop-release.yml").read_text()
-    assert "APPLE_API_KEY_PATH" not in desktop_release
+    # the notarization key is written to a file only its job can read, and never put in the log
+    assert '(umask 077; printf \'%s\' "$APPLE_API_KEY_CONTENT" > "$key")' in desktop_release
+    assert 'echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"' in desktop_release
     assert re.search(r"(?ms)allow_unsigned:.*?default:\s*false\b", desktop_release)
     assert "if: runner.os == 'macOS' && !inputs.allow_unsigned" in desktop_release
-
-
-def test_desktop_main_ipc_handlers_validate_trusted_sender():
-    main = (ROOT / "desktop" / "main.js").read_text()
-    blocks = re.findall(r"(?ms)^ipcMain\.(?:handle|on)\(\"([^\"]+)\",(.*?)(?=^\}\);|(?<=\);\n)|\Z)", main)
-    assert blocks
-    for channel, body in blocks:
-        if channel.startswith("notice-"):
-            assert "event.sender" in body, channel
-        else:
-            assert "trusted(event)" in body or "assertTrusted(event)" in body, channel
 
 
 def test_one_required_result_checks_skips_and_failures_without_skipping_the_workflow():
@@ -134,7 +120,43 @@ def test_packaging_uses_validated_sources_and_smoke_tests_the_native_bundle_inst
     package = job(source, "package")
     assert "needs: checks" in package
     assert "pytest" not in package and "pyflakes" not in package
-    for command in ("npm audit", "npm run test:build-deps", "npm run bundle:cli", "npx electron-builder"):
+    for command in ("npm audit", "npm run test:build-deps", "npm run bundle:cli", "npx tauri build"):
         assert command in package
     bundle = (ROOT / "desktop" / "scripts" / "bundle-cli.sh").read_text()
     assert 'FREEHAND_HOME="$(mktemp -d)" desktop/runtime/freehand/freehand --version' in bundle
+
+
+def test_desktop_release_builds_every_supported_platform():
+    package = job((WORKFLOWS / "desktop-release.yml").read_text(), "package")
+    for os_name, label in (("macos-15", "macos-arm64"), ("macos-15-intel", "macos-x64"), ("ubuntu-24.04", "linux-x64"),
+                           ("ubuntu-24.04-arm", "linux-arm64"), ("windows-2025", "windows-x64")):
+        assert f"os: {os_name}, label: {label}," in package
+    assert 'bundles: "deb", updater: linux-aarch64' in package
+    assert 'bundles: "nsis,msi", updater: windows-x86_64' in package
+
+
+def test_release_collects_installers_and_joins_the_update_feed(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("desktop_release", ROOT / ".github/scripts/desktop_release.py")
+    release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release)
+    for label, key, files in (("macos-arm64", "darwin-aarch64", ["macos/Freehand.app.tar.gz", "dmg/Freehand.dmg"]),
+                              ("linux-arm64", "linux-aarch64", ["deb/Freehand_0.1.1_arm64.deb"]),
+                              ("windows-x64", "windows-x86_64", ["nsis/Freehand_0.1.1_x64-setup.exe",
+                                                                 "msi/Freehand_0.1.1_x64_en-US.msi"])):
+        bundle = tmp_path / label
+        for name in files:
+            (bundle / name).parent.mkdir(parents=True, exist_ok=True)
+            (bundle / name).write_text("installer")
+            if not name.endswith(".dmg"):
+                (bundle / (name + ".sig")).write_text(f"signed {name}\n")
+        release.collect(bundle, tmp_path / "out", label, key)
+    out = sorted(path.name for path in (tmp_path / "out").iterdir())
+    assert "Freehand_macos-arm64.app.tar.gz" in out and "Freehand.dmg" in out
+    feed = release.manifest(tmp_path / "out", "0.1.1", "microsoft/FreeHand")
+    platforms = feed["platforms"]
+    assert platforms["darwin-aarch64"]["url"].endswith("/v0.1.1/Freehand_macos-arm64.app.tar.gz")
+    assert platforms["linux-aarch64-deb"] == platforms["linux-aarch64"]
+    assert platforms["windows-x86_64"]["url"].endswith("x64-setup.exe")
+    assert platforms["windows-x86_64-msi"]["signature"] == "signed msi/Freehand_0.1.1_x64_en-US.msi"
+    assert feed["version"] == "0.1.1" and feed["pub_date"].endswith("Z")

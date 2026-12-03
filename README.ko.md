@@ -128,7 +128,7 @@ xattr -cr /Applications/Freehand.app
 ```bash
 git clone https://github.com/microsoft/FreeHand.git && cd FreeHand/desktop
 npm install
-npm run app        # builds desktop/dist/mac-arm64/Freehand.app; `npm start` runs it without building
+npm run app        # builds the app in desktop/target/release/; `npm start` runs it without building
 ```
 
 로그인은 앱에서 하거나 `freehand login`으로 할 수 있습니다. 자세한 내용은 [desktop/README.md](desktop/README.md),

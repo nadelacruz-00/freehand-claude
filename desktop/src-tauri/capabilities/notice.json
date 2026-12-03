@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "notice",
+  "description": "Freehand's own notice card (ui/notice.html).",
+  "windows": ["notice"],
+  "permissions": ["allow-notice-resize", "allow-notice-open", "allow-notice-cards"]
+}

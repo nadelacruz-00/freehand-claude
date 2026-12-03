@@ -132,7 +132,7 @@ indica en [Instalación](#instalación)):
 ```bash
 git clone https://github.com/microsoft/FreeHand.git && cd FreeHand/desktop
 npm install
-npm run app        # builds desktop/dist/mac-arm64/Freehand.app; `npm start` runs it without building
+npm run app        # builds the app in desktop/target/release/; `npm start` runs it without building
 ```
 
 Inicia sesión desde la aplicación o con `freehand login`. Encontrarás más información en

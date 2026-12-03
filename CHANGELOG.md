@@ -6,6 +6,12 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The desktop app is now built with Tauri instead of Electron: smaller installers that use the system's webview.
+  Release builds now also include Linux arm64 (deb) and a Windows x64 preview (NSIS and MSI). Saved window state and
+  draft recovery carry over from the Electron builds, and the Debian package `freehand` replaces `freehand-desktop`.
+  A source checkout needs Rust to build the app.
+
 ### Added
 - Claude Pro/Max subscription sign-in: `freehand login claude` runs Claude Code's OAuth flow, `--default` makes the
   Anthropic provider the one new sessions use, and `freehand status` reports the credential. The Anthropic provider

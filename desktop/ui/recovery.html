@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self';
+               connect-src ipc: http://ipc.localhost">
+<title>Freehand recovery</title>
+<style>
+  :root { --bg: #ffffff; --ink: #18181b; --muted: #71717a; --hair: rgba(24, 24, 27, .12); --accent: #18181b;
+          --on-accent: #ffffff; --bad: #e5484d;
+          --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue", "Noto Sans", sans-serif; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f0f11; --ink: #ededef; --muted: #9b9ba4; --hair: rgba(255, 255, 255, .14); --accent: #ededef;
+            --on-accent: #0f0f11; }
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); }
+  main { max-width: 520px; margin: 0 auto; padding: 40px 28px; }
+  img { width: 48px; height: 48px; border-radius: 11px; }
+  h1 { font-size: 18px; margin: 16px 0 6px; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid var(--hair);
+        border-radius: 8px; font-size: 12.5px; color: var(--ink); max-height: 180px; overflow: auto; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--hair); background: none;
+           color: var(--ink); cursor: pointer; }
+  button.main { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  #help { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <img src="icon.png" alt="">
+  <h1>The local service could not start</h1>
+  <pre id="error"></pre>
+  <p>Conversations and credentials were not removed.</p>
+  <div id="help">
+    <p>Released builds include the CLI. For a source checkout, install it with:</p>
+    <pre id="install"></pre>
+  </div>
+  <div class="buttons">
+    <button class="main" data-action="retry">Retry</button>
+    <button data-action="choose">Choose CLI…</button>
+    <button data-action="data">Open data folder</button>
+    <button data-action="help">Installation help</button>
+    <button data-action="quit">Quit</button>
+  </div>
+</main>
+<script>
+"use strict";
+const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args || {});
+invoke("recovery_details").then(({ error, install }) => {
+  document.getElementById("error").textContent = error;
+  document.getElementById("install").textContent = install;
+});
+for (const button of document.querySelectorAll("button")) {
+  button.addEventListener("click", async () => {
+    const action = button.dataset.action;
+    if (action === "help") { document.getElementById("help").style.display = "block"; return; }
+    for (const other of document.querySelectorAll("button")) other.disabled = true;
+    try { await invoke("recovery_choice", { action }); } finally {
+      for (const other of document.querySelectorAll("button")) other.disabled = false;
+    }
+  });
+}
+</script>
+</body>
+</html>

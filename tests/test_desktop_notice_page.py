@@ -1,4 +1,4 @@
-"""The desktop notice's own page (desktop/notice.html) in Chrome, with its bridge to the app stubbed."""
+"""The desktop notice's own page (desktop/ui/notice.html) in Chrome, with its bridge to the app stubbed."""
 import json
 from pathlib import Path
 
@@ -6,7 +6,7 @@ import pytest
 
 import test_web_e2e as e2e
 
-NOTICE = (Path(__file__).parent.parent / "desktop" / "notice.html").resolve()
+NOTICE = (Path(__file__).parent.parent / "desktop" / "ui" / "notice.html").resolve()
 BRIDGE = """window.__calls = [];
 window.freehandNotice = {
   onNotice: (fn) => { window.__notice = fn; }, onClear: (fn) => { window.__clear = fn; },
@@ -20,7 +20,7 @@ def notice(chrome_binary):
     page = e2e.CDPPage(chrome_binary)
     try:
         page.call("Page.addScriptToEvaluateOnNewDocument", {"source": BRIDGE})
-        page.call("Emulation.setDeviceMetricsOverride", {   # the notice window's size (desktop/notice.js)
+        page.call("Emulation.setDeviceMetricsOverride", {   # the notice window's size (desktop/core/src/notice.rs)
             "width": 384, "height": 320, "deviceScaleFactor": 1, "mobile": False})
         page.call("Page.navigate", {"url": NOTICE.as_uri()})
         page.wait_for("document.readyState === 'complete' && Boolean(window.__notice)")

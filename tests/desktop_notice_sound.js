@@ -2,7 +2,7 @@
 // The notice's chime, scheduled on a recording stand-in for Web Audio: no sound device, no Electron.
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { chime, CHIMES, DEFAULT_CHIME } = require(path.join(__dirname, "..", "desktop", "notice-sound.js"));
+const { chime, CHIMES, DEFAULT_CHIME } = require(path.join(__dirname, "..", "desktop", "ui", "notice-sound.js"));
 
 function fakeContext() {
   const ctx = { currentTime: 10, destination: { name: "out" }, oscillators: [], gains: [] };

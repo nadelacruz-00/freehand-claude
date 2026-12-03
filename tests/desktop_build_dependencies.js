@@ -1,56 +1,27 @@
-// Exercise the builder's actual glob consumers: a security override must not silently change packaged files.
+// The bundler's inputs exist where the configuration says: a renamed file must not silently drop out of a release.
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
-const { createRequire } = require("node:module");
-const root = path.resolve(__dirname, "..", "desktop");
-const desktopRequire = createRequire(path.join(root, "package.json"));
-const builderRequire = createRequire(desktopRequire.resolve("app-builder-lib"));
-const universalRequire = createRequire(builderRequire.resolve("@electron/universal"));
-const { FileMatcher } = builderRequire("./fileMatcher");
-const config = desktopRequire("./package.json");
+const desktop = path.resolve(__dirname, "..", "desktop"), tauri = path.join(desktop, "src-tauri");
+const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const conf = read(path.join(tauri, "tauri.conf.json")), bundle = read(path.join(tauri, "tauri.bundle.json"));
+const pkg = read(path.join(desktop, "package.json"));
 
-const files = new FileMatcher(root, "/unused-output", (value) => value, config.build.files).createFilter();
-const stat = { isDirectory: () => false };
-for (const name of config.build.files) {
-  assert.equal(files(path.join(root, name), stat), true, `Missing packaged file: ${name}`);
+assert.equal(path.resolve(tauri, conf.version), path.join(desktop, "package.json"));
+const ui = path.resolve(tauri, conf.build.frontendDist);
+for (const name of ["notice.html", "notice-bridge.js", "notice-sound.js", "recovery.html", "bridge.js", "icon.png"]) {
+  assert.ok(fs.statSync(path.join(ui, name)).isFile(), `Missing UI file: ${name}`);
 }
-for (const name of [".env", "README.md", "package-lock.json", "node_modules/electron/index.js"]) {
-  assert.equal(files(path.join(root, name), stat), false, `Unexpected packaged file: ${name}`);
-}
-const resources = new FileMatcher(root, "/unused-output", (value) => value,
-  ["**/*", "!**/*.tmp"]).createFilter();
-assert.equal(resources(path.join(root, "runtime/.hidden/data.json"), stat), true);
-assert.equal(resources(path.join(root, "runtime/with spaces/freehand"), stat), true);
-assert.equal(resources(path.join(root, "runtime/ignored.tmp"), stat), false);
-for (const load of [builderRequire, universalRequire]) {
-  const { minimatch, Minimatch } = load("minimatch");
-  assert.equal(minimatch("Frameworks/example.node", "*.node", { matchBase: true }), true);
-  assert.equal(minimatch("Frameworks/example.dylib", "*.node", { matchBase: true }), false);
-  assert.equal(new Minimatch("**/*", { dot: true }).match("nested/.hidden"), true);
-}
-const spawn = desktopRequire("cross-spawn");
-const child = spawn.sync(process.execPath, ["-e", "process.stdout.write(process.argv[1])", "literal a & b"],
-  { encoding: "utf8" });
-assert.equal(child.status, 0, child.stderr);
-assert.equal(child.stdout, "literal a & b");
-async function validateLinuxPackageMetadata() {
-  const { AppInfo } = builderRequire("./appInfo");
-  const FpmTarget = builderRequire("./targets/FpmTarget").default;
-  const info = { metadata: config, config: config.build };
-  const target = Object.create(FpmTarget.prototype);
-  target.packager = { info, appInfo: new AppInfo(info) };
-  target.options = config.build.linux;
-  // Exercise the same metadata gate as deb packaging before downloading or building an installer.
-  assert.deepEqual(await target.checkOptions(), {
-    name: config.name,
-    maintainer: config.author,
-    vendor: config.author,
-    url: "https://github.com/microsoft/FreeHand",
-  });
-}
-validateLinuxPackageMetadata().then(() => {
-  console.log("Desktop build dependency contracts passed.");
-}).catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+assert.deepEqual(fs.readdirSync(ui).sort(), ["bridge.js", "icon.png", "notice-bridge.js", "notice-sound.js",
+  "notice.html", "recovery.html"], "everything in ui/ is embedded in the app");
+for (const icon of conf.bundle.icon) assert.ok(fs.statSync(path.join(tauri, icon)).isFile(), `Missing icon: ${icon}`);
+assert.ok(fs.statSync(path.resolve(tauri, conf.bundle.macOS.entitlements)).isFile());
+assert.deepEqual(Object.values(bundle.bundle.resources), ["freehand/"]);
+assert.equal(Object.keys(bundle.bundle.resources)[0], "../runtime/freehand/");
+assert.equal(conf.bundle.targets, "all", "each release job names its own installers");
+const cli = require(path.join(desktop, "node_modules", "@tauri-apps", "cli", "package.json"));
+assert.equal(cli.version.split(".")[0], "2");
+assert.equal(pkg.devDependencies["@tauri-apps/cli"].replace(/^\^/, "").split(".")[0], "2");
+const cargo = fs.readFileSync(path.join(tauri, "Cargo.toml"), "utf8");
+assert.match(cargo, new RegExp(`\\nversion = "${pkg.version.replace(/\./g, "\\.")}"\\n`));
+console.log("Desktop build dependency contracts passed.");

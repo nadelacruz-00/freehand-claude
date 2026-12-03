@@ -33,12 +33,14 @@ def main():
     dock.putalpha(alpha)
     dock.alpha_composite(tile, (100, 100))
     dock.save(ROOT / OUTPUTS[1])
+    # the notice and recovery pages are embedded from desktop/ui/; the bundles' sizes come from `npm run icons`
+    icon.save(ROOT / "desktop/ui/icon.png")
 
     # Tests can detect stale raster assets without adding image libraries to the application's dependencies.
     hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (SOURCE, *OUTPUTS)}
     manifest = {"sha256": hashes, "size": 1024, "mac_tile": 824}
     (ROOT / "desktop/build/icons.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print("Rendered", ", ".join(OUTPUTS))
+    print("Rendered", ", ".join(OUTPUTS), "and desktop/ui/icon.png. Next: cd desktop && npm run icons")
 
 
 if __name__ == "__main__":

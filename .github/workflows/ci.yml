@@ -43,7 +43,7 @@ jobs:
       - run: uv sync --locked --extra dev --python 3.10
       - run: uv run --no-sync pyflakes src tests .github/scripts
       - name: Check JS syntax
-        run: for file in desktop/*.js src/freehand/web/*.js; do node --check "$file"; done
+        run: for file in desktop/ui/*.js desktop/scripts/*.js src/freehand/web/*.js; do node --check "$file"; done
       - name: Validate workflow syntax and expressions
         working-directory: ${{ runner.temp }}
         run: |
@@ -161,7 +161,7 @@ jobs:
   desktop-dependencies:
     needs: [scope, quality]
     if: needs.scope.outputs.full == 'true'
-    timeout-minutes: 10
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -176,6 +176,15 @@ jobs:
         working-directory: desktop
       - run: npm run test:build-deps
         working-directory: desktop
+      - name: Install Linux build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Test the desktop core and check the Tauri app
+        working-directory: desktop
+        run: |
+          cargo test --locked -p freehand-desktop-core
+          cargo check --locked -p freehand-desktop
 
   result:
     name: CI result

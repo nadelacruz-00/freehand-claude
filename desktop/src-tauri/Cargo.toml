@@ -1,0 +1,28 @@
+[package]
+name = "freehand-desktop"
+version = "0.1.1"
+description = "A local-first AI workbench with a bundled Freehand CLI."
+authors = ["Microsoft Corporation"]
+license = "MIT"
+homepage = "https://github.com/microsoft/FreeHand"
+edition = "2021"
+rust-version = "1.93"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+freehand-desktop-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.12", features = ["macos-private-api", "devtools"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+
+[features]
+# a local build that is not a release: it never looks for updates (`npm run app`)
+development = []

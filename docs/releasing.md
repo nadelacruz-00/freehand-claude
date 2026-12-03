@@ -30,35 +30,32 @@ are a separate, optional nightly workflow and are not release gates.
 
 ## Desktop build dependencies
 
-Use Node 22.12 or later, as required by the current Electron toolchain.
+Use Node 22.12 or later (for the Tauri CLI and the scripts) and stable Rust. On Linux the build also needs the system's
+webview libraries (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`).
 
-`desktop/package-lock.json` locks cross-spawn to a patched 7.x release for
-[GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m).
-The root `overrides` entry in `desktop/package.json` replaces only affected minimatch 7.x–11.0.0 dependencies with
-patched 11.x for [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
-Older, unaffected minimatch majors are not overridden: their export shape differs from modern versions.
+`desktop/Cargo.lock` locks the Rust crates and `desktop/package-lock.json` the Tauri CLI. `npm run test:build-deps`
+checks that every file the bundler configuration names exists (embedded pages, icons, entitlements, the CLI resource).
+`cargo test -p freehand-desktop-core` tests the shell's logic without a window, and `cargo check -p freehand-desktop`
+compiles the app. Run them after any dependency update.
 
-The minimatch override crosses a major version because patched 9.x/10.x releases are not currently available.
-`npm run test:build-deps` checks electron-builder's actual inclusion/exclusion filters and the glob API used by
-`@electron/universal`, plus cross-spawn argument handling. Run it after any dependency update. Remove the override
-when the upstream consumers use patched versions themselves. Do not run `npm audit fix --force` blindly: it can
-select a different electron-builder major and change packaging/signing behaviour.
-
-Dependabot checks npm dependencies in `/desktop` weekly. To reproduce the dependency checks locally:
+Dependabot checks npm and Cargo dependencies in `/desktop` weekly. To reproduce the dependency checks locally:
 
 ```sh
 cd desktop
 npm ci
 npm audit --audit-level=moderate
 npm run test:build-deps
+cargo test --locked -p freehand-desktop-core
+cargo check --locked -p freehand-desktop
 ```
 
 ## Platform targets
 
 - CLI and web: macOS and Linux, including Linux under WSL2. Native Windows: **coming soon**.
-- Desktop: macOS Apple Silicon/Intel and Linux x64; the release matrix uses native macOS runners and Ubuntu 24.04.
-  Linux outputs are AppImage and deb. Other Linux distributions, Linux ARM64 desktop packages and WSL2 desktop GUI
-  builds are not covered by this matrix. Native Windows desktop: **coming soon**.
+- Desktop: macOS Apple Silicon/Intel, Linux x64 and arm64, and Windows x64; the release matrix uses native macOS
+  runners, Ubuntu 24.04 (x64 and arm64) and Windows Server 2025. Linux outputs are AppImage and deb on x64 and deb on
+  arm64; Windows outputs are NSIS and MSI installers. The Windows build is a preview until the CLI supports native
+  Windows. Other Linux distributions and WSL2 desktop GUI builds are not covered by this matrix.
 
 A configured workflow is not evidence that a signed installer has shipped. See
 [desktop/README.md](../desktop/README.md) for signing, notarization and update-feed requirements.
