@@ -1,0 +1,71 @@
+name: Desktop test build
+# Installers for testing one platform without the release gate: never published, never signed, no secrets.
+# Releases are built only by "Desktop release (explicit)", after the shared checks.
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Comma-separated labels (macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64) or all
+        type: string
+        default: windows-x64
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: plan
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: python .github/scripts/desktop_release.py plan "$TARGETS" false >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            rpm xz-utils
+      - run: rustup update stable && rustup default stable
+      - run: uv sync --locked
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run test:build-deps
+        working-directory: desktop
+      - name: Build self-contained CLI and unsigned installers
+        working-directory: desktop
+        run: |
+          npm run bundle:cli
+          extra='{}'
+          if [ '${{ runner.os }}' = 'macOS' ]; then
+            extra='{"bundle":{"macOS":{"signingIdentity":"-","hardenedRuntime":false}}}'
+          fi
+          npx tauri build --config src-tauri/tauri.bundle.json --config "$extra" --bundles '${{ matrix.bundles }}'
+          python ../.github/scripts/desktop_release.py collect target/release/bundle release \
+            '${{ matrix.label }}' '${{ matrix.updater }}' false
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Freehand-test-${{ matrix.label }}
+          path: desktop/release/*
+          if-no-files-found: error

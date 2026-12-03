@@ -1,5 +1,6 @@
 """Collect the desktop installers of one release job, join every job into one verified release, and publish it.
 
+    desktop_release.py plan TARGETS PUBLISH
     desktop_release.py settings VERSION CHANNEL MAC_SIGNED
     desktop_release.py collect BUNDLE_DIR OUT_DIR LABEL UPDATER_KEY MAC_SIGNED
     desktop_release.py merge ARTIFACTS_DIR OUT_DIR VERSION CHANNEL MAC_SIGNED REPOSITORY
@@ -18,6 +19,26 @@ from pathlib import Path
 
 INSTALLERS = (".dmg", ".deb", ".rpm", ".AppImage", ".msi", "-setup.exe", ".app.tar.gz")
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+TARGETS = [
+    {"os": "macos-15", "label": "macos-arm64", "bundles": "app,dmg", "updater": "darwin-aarch64"},
+    {"os": "macos-15-intel", "label": "macos-x64", "bundles": "app,dmg", "updater": "darwin-x86_64"},
+    {"os": "ubuntu-24.04", "label": "linux-x64", "bundles": "deb,appimage,rpm", "updater": "linux-x86_64"},
+    {"os": "ubuntu-24.04-arm", "label": "linux-arm64", "bundles": "deb", "updater": "linux-aarch64"},
+    {"os": "windows-2025", "label": "windows-x64", "bundles": "nsis,msi", "updater": "windows-x86_64"},
+]
+
+
+def plan(targets: str, publish: bool) -> dict:
+    """The package jobs to run. A published release always has every platform: one draft holds them all."""
+    wanted = {name.strip() for name in targets.split(",") if name.strip()}
+    if publish or wanted in ({"all"}, set()):
+        return {"include": TARGETS}
+    unknown = wanted - {target["label"] for target in TARGETS}
+    if unknown:
+        raise ValueError(f"Unknown targets: {', '.join(sorted(unknown))}")
+    return {"include": [target for target in TARGETS if target["label"] in wanted]}
 
 
 def settings(version: str, channel: str, mac_signed: bool) -> None:
@@ -137,7 +158,9 @@ def publish(out: Path, version: str, channel: str, mac_signed: bool, repository:
 def main(argv: list[str]) -> int:
     signed = {"true": True, "false": False}
     try:
-        if argv[:1] == ["settings"] and len(argv) == 4 and argv[3] in signed:
+        if argv[:1] == ["plan"] and len(argv) == 3 and argv[2] in signed:
+            print("matrix=" + json.dumps(plan(argv[1], signed[argv[2]])))
+        elif argv[:1] == ["settings"] and len(argv) == 4 and argv[3] in signed:
             settings(argv[1], argv[2], signed[argv[3]])
         elif argv[:1] == ["collect"] and len(argv) == 6 and argv[5] in signed:
             collect(Path(argv[1]), Path(argv[2]), argv[3], argv[4], signed[argv[5]])

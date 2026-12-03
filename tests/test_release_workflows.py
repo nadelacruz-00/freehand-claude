@@ -127,12 +127,27 @@ def test_packaging_uses_validated_sources_and_smoke_tests_the_native_bundle_inst
 
 
 def test_desktop_release_builds_every_supported_platform():
-    package = job((WORKFLOWS / "desktop-release.yml").read_text(), "package")
-    for os_name, label in (("macos-15", "macos-arm64"), ("macos-15-intel", "macos-x64"), ("ubuntu-24.04", "linux-x64"),
-                           ("ubuntu-24.04-arm", "linux-arm64"), ("windows-2025", "windows-x64")):
-        assert f"os: {os_name}, label: {label}," in package
-    assert 'bundles: "deb", updater: linux-aarch64' in package
-    assert 'bundles: "nsis,msi", updater: windows-x86_64' in package
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("desktop_release", ROOT / ".github/scripts/desktop_release.py")
+    release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release)
+    every = release.plan("all", False)["include"]
+    assert [(t["os"], t["label"]) for t in every] == [
+        ("macos-15", "macos-arm64"), ("macos-15-intel", "macos-x64"), ("ubuntu-24.04", "linux-x64"),
+        ("ubuntu-24.04-arm", "linux-arm64"), ("windows-2025", "windows-x64")]
+    assert {t["label"]: t["bundles"] for t in every}["linux-arm64"] == "deb"
+    assert {t["label"]: t["bundles"] for t in every}["windows-x64"] == "nsis,msi"
+    assert release.plan("windows-x64", False)["include"] == [every[-1]]
+    assert release.plan("windows-x64", True)["include"] == every, "a published release has every platform"
+    with pytest.raises(ValueError):
+        release.plan("windows-arm64", False)
+    release = job((WORKFLOWS / "desktop-release.yml").read_text(), "package")
+    for target in every:                                # the test build's platforms are the release's
+        assert (f'os: {target["os"]}, label: {target["label"]}, bundles: "{target["bundles"]}", '
+                f'updater: {target["updater"]} }}') in release
+    test_build = (WORKFLOWS / "desktop-build.yml").read_text()
+    assert "${{ secrets" not in test_build and "gh release" not in test_build and "contents: write" not in test_build
+    assert "matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}" in test_build
 
 
 def test_release_collects_installers_and_joins_the_update_feed(tmp_path):
@@ -192,9 +207,9 @@ def test_desktop_publishing_joins_all_platforms_and_never_lets_builders_upload()
 
 def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_formats():
     packaging = job((WORKFLOWS / "desktop-release.yml").read_text(), "package")
-    assert 'label: linux-x64, bundles: "deb,appimage,rpm"' in packaging
     linux = re.search(r"(?ms)^      - name: Install Linux build libraries\n(.*?)(?=^      - )", packaging)
     assert linux and "if: runner.os == 'Linux'" in linux.group(1) and "rpm xz-utils" in linux.group(1)
+    assert 'label: linux-x64, bundles: "deb,appimage,rpm"' in packaging
     assert packaging.index("Install Linux build libraries") < packaging.index("npm run bundle:cli")
     conf = json.loads((ROOT / "desktop/src-tauri/tauri.conf.json").read_text())
     assert conf["bundle"]["publisher"] == "Microsoft Corporation"
