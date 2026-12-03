@@ -104,9 +104,14 @@ jobs:
           (umask 077; printf '%s' "$APPLE_API_KEY_CONTENT" > "$key")
           echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
       - name: Build self-contained CLI and installers
+        env:
+          # the Windows app installs this source in WSL2
+          FREEHAND_INSTALL_SPEC: git+https://github.com/${{ github.repository }}@${{ github.ref_name }}
         working-directory: desktop
         run: |
-          npm run bundle:cli
+          # On Windows the CLI runs in WSL2: its installers carry no CLI of their own
+          bundle='{}'
+          if [ '${{ runner.os }}' != 'Windows' ]; then npm run bundle:cli; bundle=src-tauri/tauri.bundle.json; fi
           extra='{}'
           if [ '${{ inputs.allow_unsigned }}' = 'true' ]; then
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER \
@@ -122,7 +127,7 @@ jobs:
           else
             unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
-          npx tauri build --config src-tauri/tauri.bundle.json --config "$extra" --config "$updater" \
+          npx tauri build --config "$bundle" --config "$extra" --config "$updater" \
             --bundles '${{ matrix.bundles }}'
           python ../.github/scripts/desktop_release.py collect target/release/bundle release \
             '${{ matrix.label }}' '${{ matrix.updater }}' "$FREEHAND_MAC_SIGNED"

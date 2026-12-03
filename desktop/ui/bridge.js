@@ -24,7 +24,7 @@
     const parts = entry.read ? [await invoke("read_dropped", { path: entry.path })] : [];
     const file = new File(parts, entry.name, { type: entry.name.includes(".") ? TYPES[extension] || "" : "" });
     if (!entry.read) Object.defineProperty(file, "size", { value: entry.size });
-    paths.set(file, entry.path);
+    paths.set(file, entry.servicePath || entry.path);  // the path the service sees (in WSL2 on Windows)
     return file;
   }
   // The system's drop arrives at the shell, not the page: the page gets the events it listens for, with real files.

@@ -126,6 +126,18 @@ def test_packaging_uses_validated_sources_and_smoke_tests_the_native_bundle_inst
     assert 'FREEHAND_HOME="$(mktemp -d)" desktop/runtime/freehand/freehand --version' in bundle
 
 
+def test_windows_installers_leave_the_cli_to_wsl2_and_name_the_source_to_install_there():
+    for name in ("desktop-release.yml", "desktop-build.yml"):
+        source = (WORKFLOWS / name).read_text()
+        assert ("if [ '${{ runner.os }}' != 'Windows' ]; then npm run bundle:cli; "
+                "bundle=src-tauri/tauri.bundle.json") in source
+        assert 'npx tauri build --config "$bundle"' in source
+        assert "FREEHAND_INSTALL_SPEC: git+https://github.com/${{ github.repository }}@${{ github.ref_name }}" in source
+    test_build = (WORKFLOWS / "desktop-build.yml").read_text()
+    assert test_build.index("Vampire/setup-wsl@") < test_build.index("Smoke test the built app")
+    assert 'FREEHAND_INSTALL_SPEC="$PWD" sh install.sh' in test_build
+
+
 def test_desktop_release_builds_every_supported_platform():
     import importlib.util
     spec = importlib.util.spec_from_file_location("desktop_release", ROOT / ".github/scripts/desktop_release.py")

@@ -39,9 +39,20 @@ desktop/
 
 Desktop builds target **macOS (Apple Silicon and Intel)**, **Linux x64** (AppImage, deb and RPM), **Linux arm64** (deb)
 and **Windows x64** (NSIS and MSI installers). The release workflow builds each one on a native runner.
-**Native Windows CLI and web support: coming soon.** The Windows desktop build bundles the same CLI, but Freehand
-does not test the CLI on native Windows yet, so treat that build as a preview. The CLI and web interface support macOS
-and Linux, including Linux under WSL2; WSL2 desktop GUI builds are not a release target.
+The CLI and web interface support macOS and Linux, including Linux under WSL2. Native Windows CLI support: coming soon.
+
+## Windows: the CLI runs in WSL2
+
+The Windows app is a window on Windows around a service in WSL2: the CLI needs POSIX bash, so the installers carry no
+CLI of their own. The app starts `freehand web --background` with `wsl.exe` in your default distribution. WSL2
+shares `127.0.0.1` with Windows, so the window reaches the service there. Set it up once:
+
+1. In PowerShell, run `wsl --install`, then restart Windows.
+2. In WSL2, install Freehand with the command that the app shows under **Installation help**.
+
+Sessions, settings and credentials are in `~/.freehand` in WSL2. Folders that you choose in the app, and files that
+you drop on it, go to the service as WSL2 paths (`C:\Users\me` is `/mnt/c/Users/me`). A network share has no
+WSL2 path. `FREEHAND_BIN`, or **Choose CLI…** in the recovery window, runs a native CLI instead.
 
 ## Install the RPM on Fedora
 

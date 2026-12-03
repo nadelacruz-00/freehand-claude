@@ -36,7 +36,7 @@
   <pre id="error"></pre>
   <p>Conversations and credentials were not removed.</p>
   <div id="help">
-    <p>Released builds include the CLI. For a source checkout, install it with:</p>
+    <p id="help-text">Released builds include the CLI. For a source checkout, install it with:</p>
     <pre id="install"></pre>
   </div>
   <div class="buttons">
@@ -50,8 +50,10 @@
 <script>
 "use strict";
 const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args || {});
-invoke("recovery_details").then(({ error, install }) => {
+invoke("recovery_details").then(({ error, install, wsl }) => {
   document.getElementById("error").textContent = error;
+  if (wsl) document.getElementById("help-text").textContent = "On Windows the CLI runs in WSL2. Run `wsl --install` "
+    + "in PowerShell once, then install Freehand in WSL2 with:";
   document.getElementById("install").textContent = install;
 });
 for (const button of document.querySelectorAll("button")) {

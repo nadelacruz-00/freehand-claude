@@ -2,6 +2,7 @@
 pub mod cli;
 pub mod devproxy;
 pub mod updates;
+pub mod wsl;
 pub mod http;
 pub mod notice;
 pub mod recovery;

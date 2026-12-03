@@ -54,17 +54,30 @@ jobs:
       - run: npm run test:build-deps
         working-directory: desktop
       - name: Build self-contained CLI and unsigned installers
+        env:
+          # the Windows app installs this source in WSL2
+          FREEHAND_INSTALL_SPEC: git+https://github.com/${{ github.repository }}@${{ github.ref_name }}
         working-directory: desktop
         run: |
-          npm run bundle:cli
+          # On Windows the CLI runs in WSL2: its installers carry no CLI of their own
+          bundle='{}'
+          if [ '${{ runner.os }}' != 'Windows' ]; then npm run bundle:cli; bundle=src-tauri/tauri.bundle.json; fi
           extra='{}'
           if [ '${{ runner.os }}' = 'macOS' ]; then
             extra='{"bundle":{"macOS":{"signingIdentity":"-","hardenedRuntime":false}}}'
           fi
-          npx tauri build --config src-tauri/tauri.bundle.json --config "$extra" --bundles '${{ matrix.bundles }}'
+          npx tauri build --config "$bundle" --config "$extra" --bundles '${{ matrix.bundles }}'
           python ../.github/scripts/desktop_release.py collect target/release/bundle release \
             '${{ matrix.label }}' '${{ matrix.updater }}' false
-      - name: Smoke test the built app with its bundled CLI
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        if: runner.os == 'Windows'
+        with:
+          distribution: Ubuntu-24.04
+      - name: Install the CLI in WSL, as a Windows user does
+        if: runner.os == 'Windows'
+        shell: wsl-bash {0}
+        run: cd "$(wslpath -u '${{ github.workspace }}')" && FREEHAND_INSTALL_SPEC="$PWD" sh install.sh
+      - name: Smoke test the built app with its CLI
         working-directory: desktop
         run: |
           export FREEHAND_DESKTOP_SMOKE=1 FREEHAND_HOME="$RUNNER_TEMP/freehand-home"

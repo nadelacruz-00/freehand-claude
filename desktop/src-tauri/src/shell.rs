@@ -4,14 +4,14 @@
 //! in the background (`freehand web --background`, which starts one when there is none), and shows its page. The
 //! server outlives the app: quitting it, or closing its window, leaves running turns running, and opening it again
 //! shows them. The server ends by itself once idle. Sessions, settings and credentials are the terminal's, in
-//! ~/.freehand.
+//! ~/.freehand. On Windows the CLI runs in WSL2 (`wsl.exe`), which shares 127.0.0.1 with Windows.
 use crate::{menu, notice::Notices, updates};
-use fhcore::{cli, http, recovery, shortcuts, state};
+use fhcore::{cli, http, recovery, shortcuts, state, wsl};
 use freehand_desktop_core as fhcore;
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -23,6 +23,8 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 pub const INSTALL: &str = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
+// A build of a fork installs the same source in WSL2: the release workflow names it.
+const INSTALL_SPEC: Option<&str> = option_env!("FREEHAND_INSTALL_SPEC");
 const BRIDGE: &str = include_str!("../../ui/bridge.js");
 const IMAGE_LIMIT: u64 = 4_000_000;                     // the page's own limits (app.js): images, then text
 const TEXT_LIMIT: u64 = 200_001;
@@ -58,6 +60,8 @@ pub struct Shell {
     reported: AtomicBool,
     dropped: Mutex<Vec<PathBuf>>,                       // the last drop: the only files the page may read
     error: Mutex<String>,                               // why the service did not start, for the recovery window
+    wsl: AtomicBool,                                    // the service runs in WSL2: the page uses Linux paths
+    keeper: Mutex<Option<Child>>,                       // keeps WSL2 running while the app is open
     pub zoom: Mutex<f64>,
     pub notices: Notices,
     pub updates: updates::Updates,
@@ -171,16 +175,11 @@ fn find_freehand(app: &AppHandle, shell: &Shell) -> Option<PathBuf> {
 
 /// The page's address (the background server's, started when there is none), and whether a busy older build is
 /// still serving it.
-fn start_server(bin: &Path, cwd: &Path) -> Reply<(String, bool)> {
-    let mut command = Command::new(bin);
-    command.args(["web", "--background"]).current_dir(cwd)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);            // CREATE_NO_WINDOW: no console flashes up from a GUI app
-    }
-    let mut child = command.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
+fn start_server(mut command: Command) -> Reply<(String, bool)> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    no_window(&mut command);
+    let mut child = command.spawn().map_err(|e| format!("{name}: {e}"))?;
     // The server it starts may keep these pipes open: read them aside, and wait for the command itself.
     let collect = |mut pipe: Box<dyn Read + Send>| {
         let out = Arc::new(Mutex::new(Vec::new()));
@@ -206,15 +205,65 @@ fn start_server(bin: &Path, cwd: &Path) -> Reply<(String, bool)> {
         thread::sleep(Duration::from_millis(50));
     };
     thread::sleep(Duration::from_millis(50));           // what was written just before it ended
-    let stdout = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+    let stdout = wsl::decode(&out.lock().unwrap());
     if let Some(server) = fhcore::parse_server(&stdout) {
         return Ok(server);
     }
-    let stderr = String::from_utf8_lossy(&err.lock().unwrap()).into_owned();
+    let stderr = wsl::decode(&err.lock().unwrap());
     let tail: String = stderr.trim().chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
     if !tail.is_empty() { return Err(tail); }
     if status.success() { return Err("The CLI returned an invalid local service address.".into()); }
     Err(format!("freehand web --background exited with status {}", status.code().unwrap_or(-1)))
+}
+
+fn no_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);            // CREATE_NO_WINDOW: no console flashes up from a GUI app
+    }
+    let _ = command;
+}
+
+/// The command that starts (or finds) the service: `freehand web --background`, in WSL2 on Windows.
+fn start(app: &AppHandle, shell: &Shell) -> Reply<(String, bool)> {
+    let home = app.path().home_dir().unwrap_or_default();
+    if shell.wsl.load(Ordering::SeqCst) {
+        keep_wsl(shell);
+        let folder = shell.state().get("folder").and_then(Value::as_str).map(String::from);
+        let mut command = Command::new(wsl::PROGRAM);
+        command.args(wsl::service_args(folder.as_deref())).current_dir(&home);
+        return start_server(command).map_err(|error| wsl::explain(&error, None, &install_command()).unwrap_or(error));
+    }
+    let bin = shell.bin.lock().unwrap().clone().ok_or_else(|| "The bundled CLI is missing. Reinstall Freehand, or \
+                                                                choose an existing CLI for development.".to_string())?;
+    let mut command = Command::new(&bin);
+    command.args(["web", "--background"]).current_dir(state::launch_folder(&shell.state(), &home));
+    start_server(command)
+}
+
+/// WSL2 stops a distribution, and the service in it, soon after its last `wsl.exe` ends: one stays while the app
+/// runs. It ends with the app, whose end closes its input.
+fn keep_wsl(shell: &Shell) {
+    let mut keeper = shell.keeper.lock().unwrap();
+    if keeper.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))) { return; }
+    let mut command = Command::new(wsl::PROGRAM);
+    command.args(wsl::KEEPER).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    no_window(&mut command);
+    *keeper = command.spawn().ok();
+}
+
+/// A path for the service: the one WSL2 sees when it runs there.
+fn for_service(shell: &Shell, path: &str) -> String {
+    if shell.wsl.load(Ordering::SeqCst) { wsl::linux_path(path).unwrap_or_else(|| path.to_string()) }
+    else { path.to_string() }
+}
+
+fn install_command() -> String {
+    match INSTALL_SPEC.filter(|spec| !spec.is_empty()) {
+        Some(spec) => INSTALL.replace("| sh", &format!("| FREEHAND_INSTALL_SPEC='{spec}' sh")),
+        None => INSTALL.to_string(),
+    }
 }
 
 fn replay_recovery(shell: &Shell, address: &str) -> Reply<()> {
@@ -230,12 +279,11 @@ fn replay_recovery(shell: &Shell, address: &str) -> Reply<()> {
 pub fn launch(app: AppHandle) {
     thread::spawn(move || {
         let shell = app.state::<Shell>();
-        let bin = find_freehand(&app, &shell);
-        *shell.bin.lock().unwrap() = bin.clone();
-        let cwd = state::launch_folder(&shell.state(), &app.path().home_dir().unwrap_or_default());
-        let started = bin.ok_or_else(|| "The bundled CLI is missing. Reinstall Freehand, or choose an existing CLI \
-                                         for development.".to_string())
-            .and_then(|bin| start_server(&bin, &cwd));
+        // On Windows the CLI runs in WSL2, unless one is named (FREEHAND_BIN) or chosen in the recovery window.
+        let named = std::env::var_os("FREEHAND_BIN").is_some() || shell.state().get("cli").is_some();
+        shell.wsl.store(cfg!(windows) && !named && !shell.from_source, Ordering::SeqCst);
+        *shell.bin.lock().unwrap() = find_freehand(&app, &shell);
+        let started = start(&app, &shell);
         match started {
             Ok((address, stale)) => {
                 shell.stale.store(stale, Ordering::SeqCst);
@@ -416,7 +464,9 @@ fn dropped(app: &AppHandle, shell: &Shell, win: &WebviewWindow, event: &DragDrop
                 let image = ["png", "jpg", "jpeg", "gif", "webp"].contains(&extension(path).as_str());
                 let read = meta.is_some_and(|m| m.is_file())
                     && (size <= TEXT_LIMIT || (image && size <= IMAGE_LIMIT));
-                json!({ "path": path.to_string_lossy(), "name": name, "size": size, "read": read })
+                let local = path.to_string_lossy();
+                json!({ "path": local, "servicePath": for_service(shell, &local), "name": name, "size": size,
+                        "read": read })
             }).collect();
             ("drop", at(position), Value::Array(entries))
         }
@@ -478,9 +528,7 @@ pub fn restart(app: &AppHandle, stop: bool) -> Reply<()> {
             http::call(&address, "/api/shutdown", Some(&json!({})), Duration::from_secs(10))?;
             thread::sleep(Duration::from_millis(750));
         }
-        let bin = shell.bin.lock().unwrap().clone().ok_or("The bundled CLI is missing.")?;
-        let cwd = state::launch_folder(&shell.state(), &app.path().home_dir().unwrap_or_default());
-        let (address, stale) = start_server(&bin, &cwd)?;
+        let (address, stale) = start(app, &shell)?;
         shell.stale.store(stale, Ordering::SeqCst);
         if stale && shell.address().as_deref() == Some(address.as_str()) {
             // it became busy again: leave its page and stream in place
@@ -508,6 +556,7 @@ fn pick_folder_dialog(app: &AppHandle) -> Option<String> {
     if let Some(win) = main_window(app) { dialog = dialog.set_parent(&win); }
     let folder = dialog.blocking_pick_folder()?.into_path().ok()?.to_string_lossy().into_owned();
     let shell = app.state::<Shell>();
+    let folder = for_service(&shell, &folder);
     shell.remember("folder", json!(folder));
     Some(folder)
 }
@@ -563,7 +612,8 @@ async fn save_as(app: AppHandle, webview: Webview, name: String) -> Reply<Option
     tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = app.dialog().file().set_file_name(name);
         if let Some(win) = main_window(&app) { dialog = dialog.set_parent(&win); }
-        dialog.blocking_save_file().and_then(|path| path.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+        let path = dialog.blocking_save_file().and_then(|path| path.into_path().ok())?;
+        Some(for_service(&app.state::<Shell>(), &path.to_string_lossy()))
     }).await.map_err(|e| e.to_string())
 }
 
@@ -727,7 +777,8 @@ fn notice_cards(webview: Webview, shell: tauri::State<Shell>, rects: Vec<Map<Str
 #[tauri::command]
 fn recovery_details(webview: Webview, shell: tauri::State<Shell>) -> Reply<Value> {
     from(&webview, "recovery")?;
-    Ok(json!({ "error": shell.error.lock().unwrap().clone(), "install": INSTALL }))
+    Ok(json!({ "error": shell.error.lock().unwrap().clone(), "install": install_command(),
+                "wsl": shell.wsl.load(Ordering::SeqCst) }))
 }
 
 #[tauri::command]
@@ -803,6 +854,7 @@ pub fn run() {
                 keeping: AtomicBool::new(false), stale: AtomicBool::new(false), shown: AtomicBool::new(false),
                 reported: AtomicBool::new(false),
                 dropped: Mutex::new(Vec::new()), error: Mutex::new(String::new()), zoom: Mutex::new(1.0),
+                wsl: AtomicBool::new(false), keeper: Mutex::new(None),
                 notices: Notices::default(), updates: updates::Updates::default(),
             };
             // Run from source, the window reads UI files from this checkout, including when the background
