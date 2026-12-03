@@ -23,5 +23,5 @@ const cli = require(path.join(desktop, "node_modules", "@tauri-apps", "cli", "pa
 assert.equal(cli.version.split(".")[0], "2");
 assert.equal(pkg.devDependencies["@tauri-apps/cli"].replace(/^\^/, "").split(".")[0], "2");
 const cargo = fs.readFileSync(path.join(tauri, "Cargo.toml"), "utf8");
-assert.match(cargo, new RegExp(`\\nversion = "${pkg.version.replace(/\./g, "\\.")}"\\n`));
+assert.match(cargo, new RegExp(`\\r?\\nversion = "${pkg.version.replace(/\./g, "\\.")}"\\r?\\n`));
 console.log("Desktop build dependency contracts passed.");

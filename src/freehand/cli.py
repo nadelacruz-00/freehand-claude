@@ -100,7 +100,8 @@ def save_key(label: str, provider: str | None, name: str, key: str, default: boo
     person, and whether another provider/service is still the default."""
     from freehand import session
     store = auth.Store()
-    others = store.has_login() or any(providers.api_key(v[2]) for v in KEY_SERVICES.values())
+    from freehand.runtime import copilot
+    others = store.has_login() or copilot.ready() or any(providers.api_key(v[2]) for v in KEY_SERVICES.values())
     store.set_api_key(name, key)
     said = [f"Saved in {store.path} (only your account can read it). It is used when "
             f"{name} is not set in the environment."]
@@ -177,9 +178,40 @@ def login_claude(args: argparse.Namespace) -> int:
     return 0
 
 
+def login_copilot(args: argparse.Namespace) -> int:
+    from freehand.runtime import copilot
+
+    def notify(message: dict) -> None:
+        data = message.get("login")
+        if data:
+            print(f"Open {data['url']} and enter code {data['code']}.", flush=True)
+            if not args.no_browser:
+                import webbrowser
+                webbrowser.open(data["url"])
+    try:
+        print("Starting the official Copilot runtime (first use may download it).", flush=True)
+        result = copilot.invoke("login", notify=notify, timeout=600)
+        if not result.get("authenticated"):
+            print("GitHub Copilot sign-in was not completed.", file=sys.stderr)
+            return 1
+    except copilot.CopilotError as exc:
+        print(f"Copilot sign-in failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Signed in with GitHub Copilot as {result.get('login') or 'your GitHub account'}.")
+    print("Requests use your Copilot subscription and are subject to its usage limits and billing.")
+    if args.default:
+        from freehand import session
+        session.set_default_provider(providers.COPILOT)
+    else:
+        print("Use `freehand --provider copilot`, or sign in with --default for new sessions.")
+    return 0
+
+
 def cmd_login(args: argparse.Namespace) -> int:
     if args.service == "claude":
         return login_claude(args)
+    if args.service == "copilot" and not args.key_env:
+        return login_copilot(args)
     target = key_target(args)
     if target:
         return login_key(args, *target)
@@ -211,6 +243,18 @@ def cmd_login(args: argparse.Namespace) -> int:
 
 
 def cmd_logout(args: argparse.Namespace) -> int:
+    if args.service == "copilot" and not args.key_env:
+        from freehand.runtime import copilot
+        try:
+            result = copilot.invoke("logout")
+        except copilot.CopilotError as exc:
+            print(f"Copilot sign-out failed: {exc}", file=sys.stderr)
+            return 1
+        print("Removed the active Copilot-managed sign-in. Credentials are managed by the official SDK runtime.")
+        if result.get("authenticated"):
+            print("Another credential source remains active; check COPILOT_GITHUB_TOKEN, GH_TOKEN and gh auth.")
+        print("To revoke authorization, use GitHub Settings > Applications > Authorized OAuth Apps.")
+        return 0
     store = auth.Store()
     if args.service == "claude":
         print("Signed out of Claude (local credentials removed)." if auth.claude_logout(store)
@@ -265,16 +309,20 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"API key {name}: {where}")
     if not found:
         print("No API keys (`freehand login openai`, `freehand login anthropic`, or the environment).")
+    from freehand.runtime import copilot
+    copilot_ready = copilot.ready()
+    if copilot_ready:
+        print("GitHub Copilot: configured (official runtime verifies credentials when used).")
     settings = session.load_settings()
     print(f"Provider of new sessions: {settings.get('provider') or providers.RESPONSES}"
           + (" (through the gateway in config.json)" if session.gateway() else ""))
     print(f"Credentials: {store.path}")
-    return 0 if signed_in or claude_in or found else 1
+    return 0 if signed_in or claude_in or found or copilot_ready else 1
 
 
 def cmd_models(args: argparse.Namespace) -> int:
     """The models of the provider new sessions use (or --provider), with whatever credential a session would."""
-    from freehand import session
+    from freehand import connections, session
     if getattr(args, "sync", False):
         try:
             count = session.sync_catalog(url=args.catalog_url or None)
@@ -288,6 +336,17 @@ def cmd_models(args: argparse.Namespace) -> int:
         return 0
     settings, gw = session.load_settings(), None if args.provider else session.gateway()
     name = args.provider or settings.get("provider") or providers.RESPONSES
+    if name == providers.COPILOT:
+        from freehand.runtime import copilot
+        try:
+            result = copilot.invoke("models")
+            copilot.remember(result["status"])
+        except copilot.CopilotError as exc:
+            print(f"Could not list Copilot models: {exc}", file=sys.stderr)
+            return 1
+        for model in result["models"]:
+            print(model["slug"])
+        return 0
     prov = providers.get(name)
     mine = (settings.get("provider") or providers.RESPONSES) == name     # api_base and the key variable are its own
     base = str((gw or {}).get("api_base") or (mine and settings.get("api_base")) or prov.api_base)
@@ -297,9 +356,9 @@ def cmd_models(args: argparse.Namespace) -> int:
         return 1
     try:
         if name == providers.RESPONSES and not gw and auth.Store().has_login():
-            token = auth.Store().access_token()
+            token = auth.Store().access_token(timeout=5)
             models = auth.list_models(token, base)
-            session.refresh_models(token, base)
+            session.refresh_models(token, base, timeout=5)
         else:
             key = providers.api_key(env)
             oauth = (name == providers.ANTHROPIC and not key and base.rstrip("/") == prov.api_base.rstrip("/")
@@ -311,11 +370,12 @@ def cmd_models(args: argparse.Namespace) -> int:
                 if oauth:
                     key = auth.Store().claude_access_token()
                 models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
-                          for m in session.refresh_models(key, base, name, oauth=oauth)]
+                          for m in session.refresh_models(key, base, name, oauth=oauth, timeout=5)]
             else:
                 models = auth.list_models(key, base)
     except Exception as exc:  # noqa: BLE001  (a sign-in problem, the network, a service without a model list)
-        print(f"Could not list models: {exc}", file=sys.stderr)
+        _, message = connections.discovery_error(exc)
+        print(message, file=sys.stderr)
         return 1
     for m in models:
         print(m["slug"] if m["name"] == m["slug"] else f"{m['slug']}  ({m['name']})")
@@ -390,7 +450,13 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"Freehand {__version__} check: {prov_name} at {base}")
         slugs = []
         try:
-            listed = sess.refresh_models(key or "", base, prov_name, oauth=oauth)
+            if prov_name == providers.COPILOT:
+                from freehand.runtime import copilot
+                result = copilot.invoke("models")
+                copilot.remember(result["status"])
+                listed = result["models"]
+            else:
+                listed = sess.refresh_models(key or "", base, prov_name, oauth=oauth)
             slugs = [str(m.get("slug")) for m in listed if m.get("slug")]
             report(bool(slugs), f"{len(slugs)} models listed (sample: {', '.join(slugs[:6]) or 'none'})")
         except Exception as exc:  # noqa: BLE001
@@ -1066,15 +1132,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", dest="session_model", help="model for this session")
     parser.add_argument("--effort", dest="session_effort", choices=["low", "medium", "high", "xhigh", "max"],
                         help="reasoning effort for this session")
-    parser.add_argument("--provider", choices=["openai-responses", "anthropic", "openai-chat"],
+    parser.add_argument("--provider", choices=list(providers.PROVIDERS),
                         help="the model API: OpenAI Responses (default; ChatGPT sign-in or OPENAI_API_KEY), Anthropic "
-                             "(ANTHROPIC_API_KEY) or any OpenAI-compatible Chat Completions service (needs --api-base)")
+                             "(ANTHROPIC_API_KEY), Copilot (official SDK), or OpenAI-compatible Chat Completions "
+                             "(--api-base)")
     parser.add_argument("--api-base", help="API base URL, e.g. https://openrouter.ai/api/v1 for --provider openai-chat")
     parser.add_argument("--api-key-env", help="environment variable that holds the API key")
     sub = parser.add_subparsers(dest="command")
     p = sub.add_parser("login", help="Continue with ChatGPT or Claude (your subscription plan), or save an API key: "
-                                     "`login openai`, `login anthropic`")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", *KEY_SERVICES],
+                                     "`login openai`, `login anthropic`, or sign in with `login copilot`")
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", "copilot", *KEY_SERVICES],
                    help="chatgpt (the default) signs in through the browser, as does claude (a Claude Pro/Max "
                         "subscription); openai and anthropic ask for an API key")
     p.add_argument("--key-env", metavar="NAME", help="save a key under this variable's name instead, for a gateway "
@@ -1085,13 +1152,13 @@ def main(argv: list[str] | None = None) -> int:
                    help="local callback port (default 1455 for ChatGPT, 54545 for Claude)")
     p.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening a browser")
     p.set_defaults(func=cmd_login)
-    p = sub.add_parser("logout", help="sign out of ChatGPT or Claude, or remove a saved API key")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", *KEY_SERVICES])
+    p = sub.add_parser("logout", help="revoke and remove the ChatGPT or Claude sign-in, or remove a saved API key")
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", "copilot", *KEY_SERVICES])
     p.add_argument("--key-env", metavar="NAME", help="remove the key saved under this variable's name")
     p.set_defaults(func=cmd_logout)
     sub.add_parser("status", help="show the sign-in and which API keys are there").set_defaults(func=cmd_status)
     p = sub.add_parser("models", help="list the models you can use, or sync pricing/context windows")
-    p.add_argument("--provider", choices=["openai-responses", "anthropic", "openai-chat"],
+    p.add_argument("--provider", choices=list(providers.PROVIDERS),
                    help="default: the provider of new sessions")
     p.add_argument("--sync", action="store_true",
                    help="refresh models.json context windows and pricing from the model catalog (models.dev)")
@@ -1166,7 +1233,7 @@ def main(argv: list[str] | None = None) -> int:
         func=cmd_update)
     p = sub.add_parser("check", help="live check of a provider or sign-in with a tiny agent run")
     p.add_argument("service", nargs="?", choices=[*KEY_SERVICES], help="service preset (e.g. gemini, deepseek)")
-    p.add_argument("--provider", default=argparse.SUPPRESS, choices=["openai-responses", "anthropic", "openai-chat"])
+    p.add_argument("--provider", default=argparse.SUPPRESS, choices=list(providers.PROVIDERS))
     p.add_argument("--api-base", default=argparse.SUPPRESS, help="API base URL")
     p.add_argument("--api-key-env", default=argparse.SUPPRESS, help="environment variable holding the API key")
     p.add_argument("--model", help=f"model slug (default: preset model, or {CHECK_MODEL} on ChatGPT)")

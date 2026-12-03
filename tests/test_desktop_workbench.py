@@ -71,7 +71,7 @@ def test_packaging_includes_cli_and_signed_release_configuration():
     dev = (DESKTOP / "scripts" / "dev-app.js").read_text()
     assert '"--features", "development"' in dev and 'signingIdentity: "-"' in dev
     updates = (DESKTOP / "src-tauri" / "src" / "updates.rs").read_text()
-    assert "if shell.development" in updates and "if !signed(app)" in updates
+    assert "if shell.development" in updates and "!signed_feed(app)" in updates
     assert updates.index('"Download", "Later"') < updates.index("update.download(")      # asks before downloading
     assert updates.index('"busy"') < updates.index("update.install(")                  # and waits for running work
     cli = (DESKTOP / "core" / "src" / "cli.rs").read_text()

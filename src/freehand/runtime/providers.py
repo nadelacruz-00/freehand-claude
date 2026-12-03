@@ -21,6 +21,7 @@ Standard library only, except the Anthropic provider, which imports the official
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import json
@@ -37,6 +38,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Callable, Iterator
 
 try:                                   # imported as freehand.runtime.providers
@@ -46,6 +48,7 @@ except ImportError:                    # run as a script (container mode)
     import auth as _auth  # noqa: E402
     from calltrace import mark_cache_points  # noqa: E402
 
+COPILOT = "copilot"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
@@ -165,6 +168,23 @@ def _retry_after(headers: Any) -> float | None:
 def response_timeout(agent: Any) -> float:
     value = agent.cfg.get("stream_idle_timeout_ms")
     return max(0.001, float(300000 if value is None else value) / 1000)
+
+
+def image_mime(data: bytes) -> str:
+    """Supported image MIME sniffed from the leading bytes, or "" when the payload is not one.
+
+    The extension is not evidence: a .png that is an HTML error page, a truncated download or a placeholder will be
+    rejected by the API for the whole request, and because the part stays in the transcript every later turn (and every
+    crash resume) fails the same way. Sniffing keeps a bad file a tool error the model can see and work around."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
 
 
 def _data_url(url: str) -> tuple[str, str] | None:
@@ -295,6 +315,8 @@ class Responses:
             "store": False, "include": ["reasoning.encrypted_content"],
             "stream": bool(cfg.get("stream", True)) or plan,       # a ChatGPT sign-in requires streaming
         }
+        if cfg.get("service_tier") is not None:
+            body["service_tier"] = cfg["service_tier"]
         if cfg.get("reasoning_summary"):
             body["reasoning"]["summary"] = cfg["reasoning_summary"]
         if cfg.get("prompt_cache_key", True):
@@ -593,6 +615,8 @@ def _hook_httpx_sockets(client: Any, tracker: _SocketTracker) -> None:
 def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], read_stream: Any) -> dict[str, Any]:
     """POST a JSON body; read a stream when one was asked for (the ChatGPT route sends no Content-Type), else JSON."""
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
+    if not req.has_header("User-agent"):
+        req.add_header("User-Agent", agent.user_agent)
     try:
         with _SocketTracker(agent) as tracker:
             with _abortable_opener(tracker).open(req, timeout=response_timeout(agent)) as resp:
@@ -1424,12 +1448,69 @@ class Anthropic:
         return [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"],
                  "eager_input_streaming": True} for t in specs]
 
+    @staticmethod
+    def valid_image_source(source: Any) -> bool:
+        """Check the source schema, not the payload: existing API-native images must keep their bytes and URLs."""
+        if not isinstance(source, dict):
+            return False
+        if source.get("type") == "url":
+            return isinstance(source.get("url"), str) and bool(source["url"])
+        return (source.get("type") == "base64"
+                and source.get("media_type") in ("image/png", "image/jpeg", "image/gif", "image/webp")
+                and isinstance(source.get("data"), str) and bool(source["data"]))
+
+    def materialize_images(self, items: list[dict[str, Any]], workdir: str) -> list[dict[str, Any]]:
+        """Resolve local image blocks only on the wire, so a bad attachment cannot poison later turns."""
+        def image(block: dict[str, Any]) -> dict[str, Any]:
+            if self.valid_image_source(block.get("source")):
+                return block
+            cache = {"cache_control": block["cache_control"]} if "cache_control" in block else {}
+
+            def unavailable(reason: str) -> dict[str, Any]:
+                return {"type": "text", "text": "[harness] image not sent: " + reason, **cache}
+
+            raw = block.get("path")
+            if not isinstance(raw, str) or not raw:
+                return unavailable("missing or invalid source and no local image path.")
+            if "\x00" in raw:
+                return unavailable("local image path contains a NUL byte.")
+            try:
+                path = Path(raw).expanduser()
+                if not path.is_absolute():
+                    path = Path(workdir) / path
+                # Pipes and devices can block a model call indefinitely; only regular files are attachments.
+                if not path.is_file():
+                    return unavailable(f"{raw!r} does not exist or is not a regular file.")
+                with path.open("rb") as f:
+                    head = f.read(12)
+                    mime = image_mime(head)
+                    if not mime:
+                        return unavailable(f"{raw!r} is not a supported PNG, JPEG, GIF or WEBP image.")
+                    data = head + f.read()
+            except (OSError, ValueError, RuntimeError) as exc:
+                return unavailable(f"could not read {raw!r}: {exc}")
+            return {"type": "image", "source": {"type": "base64", "media_type": mime,
+                                               "data": base64.b64encode(data).decode("ascii")}, **cache}
+
+        def content(blocks: list[Any]) -> list[Any]:
+            out = []
+            for b in blocks:
+                if isinstance(b, dict) and b.get("type") == "image":
+                    out.append(image(b))
+                elif isinstance(b, dict) and b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+                    out.append({**b, "content": content(b["content"])})
+                else:
+                    out.append(b)
+            return out
+
+        return [{**m, "content": content(m["content"])} if isinstance(m.get("content"), list) else m for m in items]
+
     def params(self, agent: Any, oauth: bool = False) -> dict[str, Any]:
         cfg = agent.cfg
         model = cfg["model"]
         old = claude_name(model).startswith(NO_ADAPTIVE_THINKING)
         max_tokens = int(cfg.get("max_output_tokens") or (64000 if old else MAX_TOKENS))
-        messages = self.sendable(agent.items)
+        messages = self.materialize_images(self.sendable(agent.items), cfg.get("workdir") or "/app")
         system = takes_system(model)
         # A system message must precede an assistant message or end the list. One that does not (the person's next
         # message, or an item the model appended to its transcript, follows it), and every one on a model that takes
@@ -1549,7 +1630,54 @@ class Anthropic:
             agent._check_cancel()
 
 
-PROVIDERS = {RESPONSES: Responses, CHAT: Chat, ANTHROPIC: Anthropic}
+class Copilot(Chat):
+    """Official SDK inference, using Chat-shaped editable history and Freehand-owned tool execution."""
+
+    name = COPILOT
+    api_base = "https://api.githubcopilot.com"
+    api_key_env = "COPILOT_GITHUB_TOKEN"
+
+    def __init__(self) -> None:
+        self.bridge = None
+
+    def close(self) -> None:
+        if self.bridge is not None:
+            self.bridge.close()
+
+    def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
+        try:
+            from . import copilot
+        except ImportError:
+            import copilot
+        cfg = agent.cfg
+        if (cfg.get("gateway") or (cfg.get("api_base") or self.api_base).rstrip("/") != self.api_base
+                or cfg.get("auth") not in (None, "auto") or cfg.get("request_extra")
+                or cfg.get("max_output_tokens")):
+            raise HTTPStatusError(400, "Copilot uses the official SDK sign-in; custom endpoints, authentication "
+                                  "modes, request_extra and max_output_tokens are not supported.")
+        if self.bridge is None:
+            self.bridge = copilot.Bridge()
+        body = {"model": cfg["model"], "prompt": agent.prompt, "items": agent.items, "tools": agent.tools,
+                "effort": cfg.get("reasoning_effort")}
+        agent.sending(body, "items")
+        agent._last_transport = "copilot-sdk"
+        agent._resp = self.bridge
+
+        def notify(message: dict[str, Any]) -> None:
+            if message.get("event"):
+                agent._response_started = True
+                agent._on_stream(message["event"], message.get("data") or {})
+        try:
+            return self.bridge.request("call", body, timeout=response_timeout(agent), notify=notify,
+                                       check=agent._check_cancel)
+        except copilot.CopilotError as exc:
+            agent._check_cancel()
+            raise HTTPStatusError(exc.status, str(exc)) from None
+        finally:
+            agent._resp = None
+
+
+PROVIDERS = {RESPONSES: Responses, CHAT: Chat, ANTHROPIC: Anthropic, COPILOT: Copilot}
 
 
 # ---- switching APIs mid-session (/model across Responses, Anthropic Messages and Chat Completions) ----------------- #
@@ -1758,8 +1886,10 @@ def convert(items: list[dict[str, Any]], src: str, dst: str) -> list[dict[str, A
     """*items* in the transcript format of *dst*, or None when *src* or *dst* is unknown."""
     if src == dst and src in PROVIDERS:
         return items
-    to_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_responses, CHAT: chat_to_responses}.get(src)
-    from_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_anthropic, CHAT: responses_to_chat}.get(dst)
+    to_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_responses,
+               CHAT: chat_to_responses, COPILOT: chat_to_responses}.get(src)
+    from_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_anthropic,
+                 CHAT: responses_to_chat, COPILOT: responses_to_chat}.get(dst)
     return from_resp(to_resp(items)) if to_resp and from_resp else None
 
 def get(name: str | None) -> Any:

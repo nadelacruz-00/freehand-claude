@@ -26,6 +26,10 @@ pub const INSTALL: &str = "curl -LsSf https://raw.githubusercontent.com/microsof
 const BRIDGE: &str = include_str!("../../ui/bridge.js");
 const IMAGE_LIMIT: u64 = 4_000_000;                     // the page's own limits (app.js): images, then text
 const TEXT_LIMIT: u64 = 200_001;
+// After an app update a busy older service keeps serving until its work ends; the page says why.
+pub const STALE_NOTICE: &str = "notice(document.documentElement.lang === 'zh-CN' ? \
+    '应用已更新，本地服务将在当前任务结束后自动切换到新版。' : \
+    'The app was updated. The local service will switch to the new version when running tasks finish.');";
 const SMOKE_SCRIPT: &str = r#"new Promise((resolve) => { const started = Date.now();
   const check = () => typeof view !== "undefined" && view.overview || Date.now() - started > 10000
     ? resolve() : setTimeout(check, 100); check(); }).then(() => window.__TAURI_INTERNALS__.invoke("smoke_report",
@@ -49,6 +53,7 @@ pub struct Shell {
     unseen: Mutex<u32>,
     restarting: Mutex<()>,
     keeping: AtomicBool,
+    stale: AtomicBool,                                  // a busy older build serves the page until it is idle
     shown: AtomicBool,
     reported: AtomicBool,
     dropped: Mutex<Vec<PathBuf>>,                       // the last drop: the only files the page may read
@@ -164,8 +169,9 @@ fn find_freehand(app: &AppHandle, shell: &Shell) -> Option<PathBuf> {
     cli::find(&lookup, cli::is_executable)
 }
 
-/// The page's address: the background server's, started when there is none.
-fn start_server(bin: &Path, cwd: &Path) -> Reply<String> {
+/// The page's address (the background server's, started when there is none), and whether a busy older build is
+/// still serving it.
+fn start_server(bin: &Path, cwd: &Path) -> Reply<(String, bool)> {
     let mut command = Command::new(bin);
     command.args(["web", "--background"]).current_dir(cwd)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -201,8 +207,8 @@ fn start_server(bin: &Path, cwd: &Path) -> Reply<String> {
     };
     thread::sleep(Duration::from_millis(50));           // what was written just before it ended
     let stdout = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
-    if let Some(address) = fhcore::parse_address(&stdout) {
-        return Ok(address);
+    if let Some(server) = fhcore::parse_server(&stdout) {
+        return Ok(server);
     }
     let stderr = String::from_utf8_lossy(&err.lock().unwrap()).into_owned();
     let tail: String = stderr.trim().chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
@@ -231,7 +237,8 @@ pub fn launch(app: AppHandle) {
                                          for development.".to_string())
             .and_then(|bin| start_server(&bin, &cwd));
         match started {
-            Ok(address) => {
+            Ok((address, stale)) => {
+                shell.stale.store(stale, Ordering::SeqCst);
                 shell.set_address(&address);
                 let _ = replay_recovery(&shell, &address);
                 let session = shell.state().get("session").and_then(Value::as_str).unwrap_or("").to_string();
@@ -315,6 +322,7 @@ fn create_window(app: &AppHandle, url: &str) -> tauri::Result<()> {
         .on_page_load(move |win, payload| {
             if payload.event() != PageLoadEvent::Finished { return; }
             let shell = loaded.state::<Shell>();
+            if shell.stale.load(Ordering::SeqCst) { let _ = win.eval(STALE_NOTICE); }
             if shell.smoke {
                 if !shell.reported.swap(true, Ordering::SeqCst) { let _ = win.eval(SMOKE_SCRIPT); }
             } else if !shell.shown.swap(true, Ordering::SeqCst) {
@@ -429,8 +437,10 @@ pub fn open_external(app: &AppHandle, url: &str) {
     }
 }
 
-/// While the app is open it says so to the server every minute (an idle server with no one looking ends), and if
-/// the server has gone (ended, killed, the machine slept through its end) it starts one again and reloads the page.
+/// While the app is open it says so to the server every minute (an idle server with no one looking ends). If the
+/// server has gone (ended, killed, the machine slept through its end) it starts one again and reloads the page, and
+/// a busy older build is replaced once idle: the restart asks the CLI again before stopping anything, since another
+/// window may have started a task in between.
 fn keep_server(app: AppHandle) {
     if app.state::<Shell>().keeping.swap(true, Ordering::SeqCst) { return; }
     thread::spawn(move || {
@@ -439,12 +449,10 @@ fn keep_server(app: AppHandle) {
             thread::sleep(Duration::from_secs(60));
             let shell = app.state::<Shell>();
             let (Some(address), Some(_)) = (shell.address(), main_window(&app)) else { continue };
-            match http::call(&address, "/api/ping", None, Duration::from_secs(5)) {
-                Ok(_) => misses = 0,
-                Err(_) => misses += 1,
-            }
-            if misses >= 2 {
-                misses = 0;
+            let ping = http::call(&address, "/api/ping", None, Duration::from_secs(5)).ok();
+            let (left, replace) = fhcore::updates::heartbeat(misses, ping.as_ref(), shell.stale.load(Ordering::SeqCst));
+            misses = left;
+            if replace {
                 let _ = restart(&app, false);          // tried again in a minute
             }
         }
@@ -462,7 +470,7 @@ pub fn restart(app: &AppHandle, stop: bool) -> Reply<()> {
         .unwrap_or_else(|| shell.state().get("session").and_then(Value::as_str).unwrap_or("").to_string());
     if let Some(win) = &win {
         let _ = win.eval("try { keepDraft(); saveDrafts(); document.body.inert = true; \
-                          notice('Reconnecting to the local service…'); } catch {}");
+                          notice('Reconnecting to the local service…'); window.freehandStorage?.flush(); } catch {}");
         thread::sleep(Duration::from_millis(200));
     }
     let result = (|| {
@@ -472,7 +480,13 @@ pub fn restart(app: &AppHandle, stop: bool) -> Reply<()> {
         }
         let bin = shell.bin.lock().unwrap().clone().ok_or("The bundled CLI is missing.")?;
         let cwd = state::launch_folder(&shell.state(), &app.path().home_dir().unwrap_or_default());
-        let address = start_server(&bin, &cwd)?;
+        let (address, stale) = start_server(&bin, &cwd)?;
+        shell.stale.store(stale, Ordering::SeqCst);
+        if stale && shell.address().as_deref() == Some(address.as_str()) {
+            // it became busy again: leave its page and stream in place
+            if let Some(win) = &win { let _ = win.eval(format!("document.body.inert = false; {STALE_NOTICE}")); }
+            return Ok(());
+        }
         shell.set_address(&address);
         replay_recovery(&shell, &address)?;
         if let Some(win) = &win {
@@ -786,7 +800,8 @@ pub fn run() {
                 data, smoke, from_source, development: from_source || cfg!(feature = "development"),
                 address: Mutex::new(None), allowed: Mutex::new(None), upstream: Arc::new(Mutex::new(String::new())),
                 proxy: Mutex::new(None), bin: Mutex::new(None), unseen: Mutex::new(0), restarting: Mutex::new(()),
-                keeping: AtomicBool::new(false), shown: AtomicBool::new(false), reported: AtomicBool::new(false),
+                keeping: AtomicBool::new(false), stale: AtomicBool::new(false), shown: AtomicBool::new(false),
+                reported: AtomicBool::new(false),
                 dropped: Mutex::new(Vec::new()), error: Mutex::new(String::new()), zoom: Mutex::new(1.0),
                 notices: Notices::default(), updates: updates::Updates::default(),
             };

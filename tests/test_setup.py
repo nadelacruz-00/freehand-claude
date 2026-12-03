@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, meta, say
 from repl_driver import Driver, wait_until
 from freehand import cli, session
 from freehand.runtime import auth, providers
@@ -197,6 +197,40 @@ def test_print_mode_continues_the_last_session_of_the_directory(tmp_path, monkey
     assert len(found) == 1 and found[0]["meta"]["status"] == "idle"
 
     assert cli.main(["--resume", "no-such-session", "-p", "x"]) == 2
+
+
+@pytest.mark.parametrize("previous_calls", [1, 2, 3])
+def test_print_mode_resume_gets_a_full_max_turns_budget(tmp_path, monkeypatch, capsys, previous_calls):
+    script = [[call("bash", k, command="true")] for k in range(1, previous_calls)]
+    script += [[say("first done")], [call("bash", previous_calls, command="true")], [say("second done")]]
+    srv = FakeResponses(script)
+    try:
+        session.save_setting("api_base", srv.url)
+        monkeypatch.chdir(tmp_path)
+        assert cli.main(["-p", "first task", "--json"]) == 0
+        first = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        d = session.find(first[0]["id"])
+        assert d is not None and meta(d)["turn"] == previous_calls
+        config_path = d / "config.json"
+        config = json.loads(config_path.read_text())
+        config["max_turns"] = 2
+        config_path.write_text(json.dumps(config))
+
+        monkeypatch.setattr(sys, "stdin", io.StringIO("second task\n"))
+        assert cli.main(["--resume", d.name, "-p", "-", "--json"]) == 0
+        second = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    finally:
+        srv.close()
+    assert first[-1]["status"] == "done"
+    assert second[0]["id"] == first[0]["id"] and second[0]["resumed"] is True
+    assert second[-1]["status"] == "replied" and second[-1]["summary"] == "second done"
+    assert second[-1]["usage"]["model_calls"] == previous_calls + 2
+    assert meta(d)["turn"] == len(srv.requests) == previous_calls + 2
+    assert meta(d)["status"] == "idle"
+    users = [i["content"][0]["text"] for i in srv.requests[previous_calls]["input"] if i.get("role") == "user"]
+    assert len(users) == 2 and users[0].endswith("first task\n") and users[1] == "second task"
+    assert any(i.get("role") == "assistant" and i["content"][0]["text"] == "first done"
+               for i in srv.requests[previous_calls]["input"])
 
 
 def test_print_mode_reads_the_task_from_standard_input(tmp_path, monkeypatch, capsys):

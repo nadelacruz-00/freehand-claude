@@ -36,6 +36,7 @@ freehand = "freehand.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyflakes>=3"]
+copilot = ["microsoft-copilot-sdk==2.0.6; python_version >= '3.11'"]
 
 [tool.setuptools.dynamic]
 version = { attr = "freehand.__version__" }
@@ -44,7 +45,7 @@ version = { attr = "freehand.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-freehand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "runtime/*.sh", "web/*"]
+freehand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "web/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]

@@ -6,12 +6,20 @@ on:
         description: Publish installers to a draft GitHub release
         type: boolean
         default: false
+      channel:
+        description: Update audience (preview includes GitHub prereleases)
+        type: choice
+        options: [preview, stable]
+        default: preview
       allow_unsigned:
         description: Build ad-hoc signed macOS preview installers without Apple signing/notarization
         type: boolean
         default: false
 permissions:
   contents: read
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
@@ -25,7 +33,7 @@ jobs:
         include:
           - { os: macos-15, label: macos-arm64, bundles: "app,dmg", updater: darwin-aarch64 }
           - { os: macos-15-intel, label: macos-x64, bundles: "app,dmg", updater: darwin-x86_64 }
-          - { os: ubuntu-24.04, label: linux-x64, bundles: "deb,appimage", updater: linux-x86_64 }
+          - { os: ubuntu-24.04, label: linux-x64, bundles: "deb,appimage,rpm", updater: linux-x86_64 }
           - { os: ubuntu-24.04-arm, label: linux-arm64, bundles: "deb", updater: linux-aarch64 }
           - { os: windows-2025, label: windows-x64, bundles: "nsis,msi", updater: windows-x86_64 }
     runs-on: ${{ matrix.os }}
@@ -42,6 +50,9 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+      # built into the app: which releases it updates to, and whether its Mac build may replace itself
+      FREEHAND_UPDATE_CHANNEL: ${{ inputs.channel }}
+      FREEHAND_MAC_SIGNED: ${{ !inputs.allow_unsigned }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
@@ -54,7 +65,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            rpm xz-utils
       - run: rustup update stable && rustup default stable
       - run: uv sync --locked
       - run: npm ci
@@ -63,8 +75,13 @@ jobs:
         working-directory: desktop
       - run: npm run test:build-deps
         working-directory: desktop
-      - name: Require release versions before publishing
-        if: inputs.publish
+      - run: npm run test:updates
+        working-directory: desktop
+      - name: Validate release channel
+        run: |
+          python .github/scripts/desktop_release.py settings "$(node -p "require('./desktop/package.json').version")" \
+            "$FREEHAND_UPDATE_CHANNEL" "$FREEHAND_MAC_SIGNED"
+      - name: Require matching release versions
         run: |
           uv run python -c "import json; from freehand import __version__; \
           assert __version__ == json.load(open('desktop/package.json'))['version'], \
@@ -92,7 +109,8 @@ jobs:
           npm run bundle:cli
           extra='{}'
           if [ '${{ inputs.allow_unsigned }}' = 'true' ]; then
-            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER \
+              APPLE_API_KEY_PATH
             if [ '${{ runner.os }}' = 'macOS' ]; then
               extra='{"bundle":{"macOS":{"signingIdentity":"-","hardenedRuntime":false}}}'
             fi
@@ -107,7 +125,15 @@ jobs:
           npx tauri build --config src-tauri/tauri.bundle.json --config "$extra" --config "$updater" \
             --bundles '${{ matrix.bundles }}'
           python ../.github/scripts/desktop_release.py collect target/release/bundle release \
-            '${{ matrix.label }}' '${{ matrix.updater }}'
+            '${{ matrix.label }}' '${{ matrix.updater }}' "$FREEHAND_MAC_SIGNED"
+      - name: Verify signed macOS application
+        if: runner.os == 'macOS' && !inputs.allow_unsigned
+        working-directory: desktop
+        run: |
+          app=target/release/bundle/macos/Freehand.app
+          codesign --verify --deep --strict "$app"
+          spctl --assess --type execute "$app"
+          xcrun stapler validate "$app"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Freehand-${{ matrix.label }}
@@ -115,7 +141,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: package
+    needs: [checks, package]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -124,14 +150,18 @@ jobs:
       actions: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_CHANNEL: ${{ inputs.channel }}
+      MAC_SIGNED: ${{ !inputs.allow_unsigned }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Create a draft release with every installer and the update feed
+      - name: Merge and verify all release assets
         run: |
-          gh run download '${{ github.run_id }}' --dir release
+          gh run download '${{ github.run_id }}' --dir "$RUNNER_TEMP/desktop-artifacts"
           version=$(node -p "require('./desktop/package.json').version")
-          python .github/scripts/desktop_release.py manifest release "$version" '${{ github.repository }}'
-          files=$(find release -type f ! -name '*.updater.json')
-          gh release view "v$version" > /dev/null 2>&1 \
-            || gh release create "v$version" --draft --title "Freehand $version" --notes "Freehand $version"
-          gh release upload "v$version" $files --clobber
+          python .github/scripts/desktop_release.py merge "$RUNNER_TEMP/desktop-artifacts" \
+            "$RUNNER_TEMP/desktop-release" "$version" "$RELEASE_CHANNEL" "$MAC_SIGNED" '${{ github.repository }}'
+      - name: Create one release draft without overwriting existing releases
+        run: |
+          version=$(node -p "require('./desktop/package.json').version")
+          python .github/scripts/desktop_release.py publish "$RUNNER_TEMP/desktop-release" "$version" \
+            "$RELEASE_CHANNEL" "$MAC_SIGNED" '${{ github.repository }}' '${{ github.sha }}'

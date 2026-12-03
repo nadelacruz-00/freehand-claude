@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import hashlib
 import json
 import math
 import os
@@ -38,7 +39,8 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from freehand import __version__, brand, cli, export, hooks, inputs, meter, session, style, tui, usercommands
+from freehand import (__version__, brand, cli, connections, export, hooks, inputs, meter, session, style, tui,
+                      usercommands)
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
 from freehand.snapshots import SnapshotError, Snapshots
@@ -232,6 +234,8 @@ def plan_text(agent: Agent) -> str:
     if provider == "anthropic":
         key = key_text(env)
         return f"Anthropic API{via} · {key}" if key else "Anthropic API · no key: freehand login anthropic"
+    if provider == providers.COPILOT:
+        return "Using GitHub Copilot subscription (official SDK)"
     if provider == "openai-chat":
         return f"{agent.cfg.get('api_base') or 'set api_base'} · {key_text(env) or 'no API key'}"
     kind = agent.meta.get("auth") or ""
@@ -2087,7 +2091,11 @@ class Interactive:
         what = options[choice][0]
         listing = ", ".join(p for _, p in changes[:20]) + (f" and {len(changes) - 20} more" if len(changes) > 20 else "")
         if "code" in what and record:
-            self.snaps.restore_to(record["commit"])
+            try:
+                self.snaps.restore_to(record["commit"])
+            except SnapshotError as exc:
+                self.say(f"The files could not be restored: {exc}", "err")
+                return
         if "conversation" in what and cut is not None:
             self.agent.items = self.agent.items[:cut]
             self.agent.save_transcript()
@@ -2150,7 +2158,11 @@ class Interactive:
                        filterable=False) != 1:
             self.say("Kept.", "dim")
             return
-        _, done = self.snaps.undo() or (None, [])
+        try:
+            _, done = self.snaps.undo() or (None, [])
+        except SnapshotError as exc:
+            self.say(f"The files could not be restored: {exc}", "err")
+            return
         files = ", ".join(p for _, p in done[:20]) + (f" and {len(done) - 20} more" if len(done) > 20 else "")
         self.agent.notes.append(f"[harness] the user undid the file changes made since their message "
                                 f"“{last['label']}”; these files are back to their earlier state: {files}.")
@@ -2198,6 +2210,9 @@ class Interactive:
         if acct and acct.get("refresh_token"):
             found.append(f"ChatGPT sign-in ({acct.get('email') or acct.get('subject')})"
                          + ("" if acct.get("plan_usage") else ", plan usage not enabled") + (" (in use)" * chatgpt))
+        from freehand.runtime import copilot
+        if copilot.ready():
+            found.append("GitHub Copilot (official runtime)")
         saved = store.api_keys()
         for name in sorted({v[2] for v in cli.KEY_SERVICES.values()} | set(saved)):
             used = " (in use)" if name == env and not chatgpt else ""
@@ -2430,7 +2445,8 @@ class Interactive:
         rows = [("Continue with ChatGPT", "your Plus or Pro plan; opens the browser"),
                 ("Paste an OpenAI API key", "kept in auth.json, never shown"),
                 ("Paste an Anthropic API key", "for Claude models; kept the same way"),
-                ("Another service: OpenRouter, DeepSeek, Gemini…", "paste its API key; or a gateway or local server")]
+                ("Another service: OpenRouter, DeepSeek, Gemini…", "paste its API key; or a gateway or local server"),
+                ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK")]
         pick = self.select("Set up Freehand" if missing else "Sign in", rows, filterable=False,
                            subtitle=("Nothing to sign requests with yet. " if missing else "")
                            + "Pick how the model is reached; /login brings this list back.")
@@ -2449,7 +2465,10 @@ class Interactive:
                      "that serves several model families. `freehand login --key-env NAME` saves its key.\n"
                      f"How to: docs/gateway.md · {GATEWAY_DOC}")
             return not missing
-        if pick == 0:
+        if pick == 4:
+            import argparse
+            cli.login_copilot(argparse.Namespace(no_browser=False, default=True))
+        elif pick == 0:
             self.login_chatgpt()
         elif pick in (1, 2):
             self.login_key(("openai", "anthropic")[pick - 1])
@@ -2800,7 +2819,8 @@ class Interactive:
         try:
             done, got = self.wait("Listing the models", lambda: list_models(self.agent.cfg))
         except Exception as exc:  # noqa: BLE001
-            self.say(str(exc) if isinstance(exc, LookupError) else f"Could not list models: {exc}", "err")
+            _, message = connections.discovery_error(exc)
+            self.say(message, "err")
             return []
         if not done:
             return []
@@ -2836,6 +2856,12 @@ def models_key(cfg: dict[str, Any]) -> tuple[str, ...]:
                 json.dumps(gw, sort_keys=True))
     return (str(cfg.get("provider") or "openai-responses"), str(cfg.get("api_base") or ""),
             str(cfg.get("api_key_env") or ""), str(cfg.get("auth") or "auto"))
+
+
+def models_scope(cfg: dict[str, Any]) -> str:
+    """An opaque picker identity: connection edits invalidate lists without exposing connection details."""
+    identity = (cfg.get("connection_id") or "current", models_key(cfg))
+    return hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
 
 
 def list_models(cfg: dict[str, Any]) -> list[str]:
@@ -2878,18 +2904,20 @@ def warm_models(cfg: dict[str, Any]) -> None:
 
 def _fetch_models(cfg: dict[str, Any]) -> list[str]:
     provider = str(cfg.get("provider") or "openai-responses")
+    if provider == providers.COPILOT:
+        from freehand.runtime import copilot
+        result = copilot.invoke("models")
+        copilot.remember(result["status"])
+        return [m["slug"] for m in result["models"]]
     gw = cfg.get("gateway")
     if gw:                                           # every model the gateway serves, whichever API it takes
         return [m["slug"] for m in auth.list_models(providers.api_key(str(gw.get("api_key_env") or "")),
                                                     str(gw["api_base"]))]
     official = str(cfg.get("api_base") or "").rstrip("/") == providers.get(providers.RESPONSES).api_base
     if provider == "openai-responses" and official and plan_signs(cfg):
-        token = auth.Store().access_token()
-        try:
-            session.refresh_models(token, cfg["api_base"])     # keeps context windows current
-        except Exception:  # noqa: BLE001
-            pass
-        return [m["slug"] for m in auth.list_models(token, cfg["api_base"])]
+        token = auth.Store().access_token(timeout=5)
+        models = session.refresh_models(token, cfg["api_base"], timeout=5)
+        return [m["slug"] for m in models if m.get("visibility", "list") == "list" and m.get("slug")]
     key = None if cfg.get("auth") == "none" else providers.api_key(str(cfg.get("api_key_env") or ""))
     if provider == "anthropic":
         official = (str(cfg.get("api_base") or providers.get(provider).api_base).rstrip("/")
@@ -2897,12 +2925,12 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
         if not key and official and auth.Store().has_claude_login() and str(cfg.get("auth") or "auto") in (
                 "auto", "claude"):
             token = auth.Store().claude_access_token()
-            return [m["slug"] for m in session.refresh_models(token, cfg["api_base"], provider, oauth=True)]
+            return [m["slug"] for m in session.refresh_models(token, cfg["api_base"], provider, oauth=True, timeout=5)]
         if not key:
-            raise LookupError("No Anthropic credential: `freehand login anthropic` saves an API key, or "
-                              "`freehand login claude` signs in with a subscription "
-                              f"(or set ${cfg.get('api_key_env')}).")
-        return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider)]
+            raise connections.DiscoveryGuidance("No Anthropic credential: `freehand login anthropic` saves an API key, "
+                                                "or `freehand login claude` signs in with a subscription "
+                                                f"(or set ${cfg.get('api_key_env')}).")
+        return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider, timeout=5)]
     can_list = key or provider == "openai-chat" or cfg.get("auth") == "none"
     return [m["slug"] for m in auth.list_models(key, cfg["api_base"])] if can_list else []
 

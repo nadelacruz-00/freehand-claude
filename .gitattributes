@@ -1,0 +1,10 @@
+# Release builds also run on Windows: scripts and the files tests read byte for byte keep LF line endings there.
+*.sh text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.rs text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.html text eol=lf

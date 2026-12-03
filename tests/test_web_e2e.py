@@ -212,7 +212,9 @@ def chrome_page(chrome_binary):
         page.close()
 
 
-def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(tmp_path, isolated_home, chrome_page):
+def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
+        tmp_path, isolated_home, chrome_page, monkeypatch):
+    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
     srv = FakeResponses([
         [call("bash", 1, command="echo e2e-ok > ran.txt")],
         [say("Here is **bold** and [link https://a.test](https://b.test).")],
@@ -604,9 +606,10 @@ def test_web_e2e_the_model_is_picked_on_a_new_session_without_starting_one(tmp_p
         assert chrome_page.eval("view.session") is None and not hub.controllers
         assert chrome_page.eval("document.getElementById('input').value") == "half a message"
         assert chrome_page.eval("document.activeElement.id") == "input"          # typing goes on where it was
-        chrome_page.eval("location.reload()")
-        chrome_page.wait_for("typeof view !== 'undefined' && Boolean(view.overview)"
-                             " && document.getElementById('input').value === 'half a message'")
+        chrome_page.eval("window.__beforeReload = 1; location.reload()")
+        chrome_page.wait_for("!window.__beforeReload && typeof view !== 'undefined' && Boolean(view.overview)"
+                             " && document.getElementById('input').value === 'half a message'"
+                             " && Boolean(document.querySelector('#model .effort'))")
         assert chrome_page.eval("view.session") is None
         assert chrome_page.eval("document.querySelector('#model .effort').textContent") == "Low"
         _press(chrome_page, "Enter", 13)
@@ -913,8 +916,8 @@ def test_web_e2e_the_opening_animation_is_on_the_chosen_theme(tmp_path, isolated
             {"name": "prefers-reduced-motion", "value": "no-preference"}]})
         chrome_page.call("Page.addScriptToEvaluateOnNewDocument", {
             "source": "Object.defineProperty(Navigator.prototype, 'webdriver', {get: () => false})"})
-        chrome_page.eval("sessionStorage.clear(); location.reload()")
-        chrome_page.wait_for("Boolean(document.querySelector('#splash svg .word path'))")
+        chrome_page.eval("window.__beforeReload = 1; sessionStorage.clear(); location.reload()")
+        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash svg .word path'))")
         assert chrome_page.eval("document.documentElement.dataset.theme") == "dark"
         splash = "getComputedStyle(document.getElementById('splash')).backgroundColor"
         assert chrome_page.eval(splash) == "rgb(15, 15, 17)"
@@ -924,8 +927,8 @@ def test_web_e2e_the_opening_animation_is_on_the_chosen_theme(tmp_path, isolated
         # A page that came without the theme on it (an older service, a page kept from before): the theme the app then
         # puts on turns the name to its ink with the background, never dark ink on a dark background.
         session.save_setting("web_theme", "system")
-        chrome_page.eval("sessionStorage.clear(); location.reload()")
-        chrome_page.wait_for("Boolean(document.querySelector('#splash svg .word path'))")
+        chrome_page.eval("window.__beforeReload = 1; sessionStorage.clear(); location.reload()")
+        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash svg .word path'))")
         chrome_page.wait_for(f"typeof view !== 'undefined' && view.overview && {word} === 'rgb(11,11,12)'")
         chrome_page.eval("applyTheme('dark')")                 # as the settings, read once the page is up, say
         chrome_page.wait_for(f"{word} === 'rgb(245,245,242)'")
@@ -947,8 +950,8 @@ def test_web_e2e_the_opening_animation_ends_as_the_sidebar_logo_and_plays_once_p
         assert chrome_page.eval("navigator.webdriver && !document.getElementById('splash')")
         chrome_page.call("Page.addScriptToEvaluateOnNewDocument", {
             "source": "Object.defineProperty(Navigator.prototype, 'webdriver', {get: () => false})"})
-        chrome_page.eval("sessionStorage.clear(); location.reload()")
-        chrome_page.wait_for("Boolean(document.querySelector('#splash svg .mark path'))")
+        chrome_page.eval("window.__beforeReload = 1; sessionStorage.clear(); location.reload()")
+        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash svg .mark path'))")
         assert chrome_page.eval("document.documentElement.classList.contains('splashing') && "
                                 "getComputedStyle(document.querySelector('#side .logo')).visibility === 'hidden'")
         # half way through it is being written: the mark is a growing stroke, not the finished outline
@@ -968,8 +971,9 @@ def test_web_e2e_the_opening_animation_ends_as_the_sidebar_logo_and_plays_once_p
         assert all(abs(d) < 0.5 for d in chrome_page.eval("window.landed"))
         assert chrome_page.eval("!document.documentElement.classList.contains('splashing') && "
                                 "getComputedStyle(document.querySelector('#side .logo')).visibility === 'visible'")
-        chrome_page.eval("location.reload()")
-        chrome_page.wait_for("document.readyState === 'complete' && Boolean(document.getElementById('app'))")
+        chrome_page.eval("window.__beforeReload = 1; location.reload()")
+        chrome_page.wait_for("!window.__beforeReload && document.readyState === 'complete'"
+                             " && Boolean(document.getElementById('app'))")
         assert chrome_page.eval("!document.getElementById('splash')")
         assert not chrome_page.exceptions
     finally:

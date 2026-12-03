@@ -21,12 +21,14 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
+from freehand import modelmetadata
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DEFAULT_MODEL = "gpt-6.1-sol"
-DEFAULT_MODELS = {providers.RESPONSES: DEFAULT_MODEL, providers.ANTHROPIC: "claude-opus-5-5", providers.CHAT: None}
+DEFAULT_MODELS = {providers.RESPONSES: DEFAULT_MODEL, providers.ANTHROPIC: "claude-opus-5-5", providers.CHAT: None,
+                  providers.COPILOT: "auto"}
 DEFAULT_CATALOG_URL = "https://models.dev/api.json"
 # Appended to the system prompt in web and desktop sessions only, the interfaces that render Markdown images; the
 # terminal interface and headless runs keep prompt.md as the paper gives it.
@@ -44,10 +46,10 @@ USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
                  "next_question",
-                 "context_window", "max_output_tokens", "model_options")
+                 "context_window", "max_output_tokens", "model_options", "service_tier")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
-                     "max_output_tokens", "model_options")
+                     "max_output_tokens", "model_options", "service_tier")
 PROJECT_FILES = ("AGENTS.md", "CLAUDE.md")     # per directory, the first that exists
 # Context windows reported by GET /v1/models on the ChatGPT plan, 2026-10-11; the cache in models.json is preferred.
 # Built-in service presets for `freehand login <service>` (label, provider, api_key_env, api_base, default_model).
@@ -226,7 +228,7 @@ def model_changes(config: dict[str, Any], model: str) -> dict[str, Any]:
         window = (config.get("model_defaults") or {}).get("context_window")
         return {"context_window": window or context_window(model)}
     defaults = config.get("model_defaults") or {}
-    changed = {k: defaults.get(k) for k in ("context_window", "max_output_tokens", "request_extra")}
+    changed = {k: defaults.get(k) for k in ("context_window", "max_output_tokens", "request_extra", "service_tier")}
     changed["reasoning_effort"] = defaults.get("reasoning_effort", DEFAULT_CONFIG["reasoning_effort"])
     changed.update({k: v for k, v in (options.get(model) or {}).items() if v is not None})
     if not changed.get("context_window"):
@@ -276,6 +278,11 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
     has, and for any service but the two public ones: a gateway or a local server may need no key at all."""
     name = str(cfg.get("provider") or providers.RESPONSES)
     prov = providers.get(name)
+    if name == providers.COPILOT:
+        from freehand.runtime import copilot
+        if not copilot.available():
+            return copilot.INSTALL
+        return None if copilot.ready() else "Not signed in with GitHub Copilot. Run `freehand login copilot`."
     mode = str(cfg.get("auth") or "auto")
     env = str(cfg.get("api_key_env") or prov.api_key_env)
     if mode == "none" or name == providers.CHAT:
@@ -309,14 +316,16 @@ def models_cache() -> dict[str, Any]:
 
 
 def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES,
-                   oauth: bool = False) -> list[dict[str, Any]]:
+                   oauth: bool = False, timeout: float = 60) -> list[dict[str, Any]]:
     """Fetch the model list with its metadata (context windows) and cache it in $FREEHAND_HOME/models.json."""
     if provider == providers.ANTHROPIC:
-        client = providers.anthropic_client(token, api_base, max_retries=1, oauth=oauth)
-        models = [{"slug": m.id, "display_name": m.display_name, "context_window": m.max_input_tokens,
-                   "visibility": "list"} for m in client.models.list()]
+        signed_in = {"oauth": True} if oauth else {}     # a Claude subscription sign-in, not an API key
+        with providers.anthropic_client(token, api_base, max_retries=0, timeout=timeout, **signed_in) as client:
+            # One page is enough for discovery; iterating the SDK pager can issue unbounded requests.
+            models = [{"slug": m.id, "display_name": m.display_name, "context_window": m.max_input_tokens,
+                       "visibility": "list"} for m in client.models.list(limit=1000).data]
     else:
-        data = auth.get_json(f"{api_base.rstrip('/')}/models", token)
+        data = auth.get_json(f"{api_base.rstrip('/')}/models", token, timeout=timeout)
         models = data.get("models") or [
             {"slug": m.get("id"), "display_name": m.get("name") or m.get("display_name"),
              "context_window": (m.get("context_window") or m.get("context_length") or m.get("max_model_len")
@@ -339,7 +348,8 @@ def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSE
 
 def sync_catalog(url: str | None = None, timeout: float = 15.0) -> int:
     """Sync model context windows and per-token pricing from an external JSON catalog (default: models.dev/api.json)
-    into models.json. Returns how many model entries were updated; returns 0 if catalog sync is disabled."""
+    into models.json, including output limits and capabilities. Returns the number of updated model entries;
+    returns 0 if catalog sync is disabled."""
     settings = load_settings()
     target = url if url is not None else settings.get("model_catalog_url", DEFAULT_CATALOG_URL)
     if not target:
@@ -347,7 +357,7 @@ def sync_catalog(url: str | None = None, timeout: float = 15.0) -> int:
     raw = auth.get_json(str(target), timeout=timeout)
     if not isinstance(raw, dict):
         return 0
-    updates: dict[str, dict[str, Any]] = {}
+    updates: dict[str, dict[str, Any]] = modelmetadata.build(raw)
     for prov in raw.values():
         models = prov.get("models") if isinstance(prov, dict) else None
         if not isinstance(models, dict):
@@ -358,9 +368,6 @@ def sync_catalog(url: str | None = None, timeout: float = 15.0) -> int:
             entry: dict[str, Any] = {}
             if info.get("name"):
                 entry["display_name"] = str(info["name"])
-            ctx = (info.get("limit") or {}).get("context") if isinstance(info.get("limit"), dict) else None
-            if isinstance(ctx, (int, float)) and ctx > 0:
-                entry["context_window"] = int(ctx)
             cost = info.get("cost") if isinstance(info.get("cost"), dict) else None
             if cost and isinstance(cost.get("input"), (int, float)) and isinstance(cost.get("output"), (int, float)):
                 inp = float(cost["input"]) / 1e6
@@ -371,7 +378,7 @@ def sync_catalog(url: str | None = None, timeout: float = 15.0) -> int:
                 entry["pricing"] = {"input": inp, "cached_input": cr, "cache_write": cw, "output": out}
             if entry:
                 for key in dict.fromkeys((str(slug), str(slug).rsplit("/", 1)[-1])):
-                    updates[key] = entry
+                    updates.setdefault(key, {}).update(entry)
     if not updates:
         return 0
     with _settings_lock():
@@ -389,11 +396,23 @@ def models_stale() -> bool:
     return time.time() - float(models_cache().get("fetched") or 0) > MODELS_TTL_S
 
 
-def context_window(model: str) -> int | None:
-    cached = (models_cache().get("models") or {}).get(model) or {}
+def context_window(model: str, *, cache: dict[str, Any] | None = None) -> int | None:
+    known = (models_cache().get("models") or {}) if cache is None else cache
+    cached = modelmetadata.clean(known.get(model))
     bm = base_model(model)
     return (cached.get("context_window") or CONTEXT_WINDOWS.get(model)
-            or CONTEXT_WINDOWS.get(bm) or CONTEXT_WINDOWS.get(bm.lower()))
+            or CONTEXT_WINDOWS.get(bm) or CONTEXT_WINDOWS.get(bm.lower())
+            or modelmetadata.lookup(model).get("context_window") or modelmetadata.lookup(bm).get("context_window"))
+
+
+def model_metadata(model: str, *, cache: dict[str, Any] | None = None) -> dict[str, Any]:
+    known = (models_cache().get("models") or {}) if cache is None else cache
+    metadata = modelmetadata.lookup(model) or modelmetadata.lookup(base_model(model))
+    metadata.update(modelmetadata.clean(known.get(model)))
+    window = context_window(model, cache=known)
+    if window:
+        metadata["context_window"] = window
+    return modelmetadata.clean(metadata)
 
 
 def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -426,7 +445,8 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     config["gateway"] = gw
     config["connection_id"] = settings.get("active_connection") or "current"
     config["model_defaults"] = {k: (overrides or {}).get(k, config.get(k)) for k in
-                                ("reasoning_effort", "context_window", "max_output_tokens", "request_extra")}
+                                ("reasoning_effort", "context_window", "max_output_tokens",
+                                 "request_extra", "service_tier")}
     model = str((overrides or {}).get("model") or config.get("model") or "")
     config.update(model_changes(config, model))
     config.update(overrides or {})

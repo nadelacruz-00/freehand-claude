@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import time
+import urllib.error
 
 import pytest
 
@@ -73,3 +74,26 @@ def test_ping_treats_an_incomplete_response_as_unavailable(monkeypatch):
 
     monkeypatch.setattr(daemon, "_call", incomplete)
     assert daemon.ping({}) is None
+
+
+@pytest.mark.parametrize("status", [409, 403, 500])
+def test_a_refused_shutdown_never_starts_a_second_server(tmp_path, monkeypatch, status):
+    state = {"url": "http://127.0.0.1:1/?token=t", "token": "t"}
+    monkeypatch.setattr(daemon, "read_state", lambda: state)
+    monkeypatch.setattr(daemon, "ping", lambda s: {"build": "old", "busy": False, "version": "0.1"})
+
+    def refuse(state, path, body):
+        assert path == "/api/shutdown"
+        raise urllib.error.HTTPError(state["url"], status, "Refused", {}, None)
+
+    def no_start(*args, **kwargs):
+        pytest.fail("must not start a second server when the old one refused to stop")
+
+    monkeypatch.setattr(daemon, "_call", refuse)
+    monkeypatch.setattr(daemon.subprocess, "Popen", no_start)
+    if status == 409:
+        assert daemon.ensure(tmp_path) == {"url": state["url"], "version": "0.1", "reused": True, "stale": True}
+    else:
+        with pytest.raises(urllib.error.HTTPError) as error:
+            daemon.ensure(tmp_path)
+        assert error.value.code == status

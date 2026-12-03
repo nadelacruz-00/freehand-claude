@@ -22,22 +22,6 @@
 > 🧭 **Freehand fait partie de la série AgentOpt**, qui couvre chaque partie d’un système d’agents : [SkillLens](https://microsoft.github.io/SkillLens/) · [SkillOpt](https://microsoft.github.io/SkillOpt/) · [Resource2Skill](https://microsoft.github.io/Resource2Skill/) · [EnvOpt](https://microsoft.github.io/EnvOpt/) · [EvalOpt](https://microsoft.github.io/EvalOpt/) · **Freehand**. Voir la [page de la série AgentOpt](https://microsoft.github.io/SkillOpt/agentopt/).
 <!-- agentopt-series-line:end -->
 
-<p align="center">
-  <a href="https://huggingface.co/papers/2612.02442">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-daily-1-dark.svg">
-      <img src="docs/assets/hf-daily-1-light.svg" alt="Hugging Face Daily Papers: #1 Paper of the Day" width="212" height="64">
-    </picture>
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://huggingface.co/papers/trending">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-trending-2-dark.svg">
-      <img src="docs/assets/hf-trending-2-light.svg" alt="Hugging Face: #2 Trending Paper" width="205" height="64">
-    </picture>
-  </a>
-</p>
-
 **Un harnais d'agent (agent harness) qui laisse les décisions au modèle.**
 
 Freehand donne à un modèle de pointe une description de son environnement d'exécution d'environ 200 mots, un seul outil
@@ -63,7 +47,6 @@ modifications](CHANGELOG.md)
 
 ## Actualités
 
-- **[2026.12]** 🏆 **Freehand** s'est classé **#1 Paper of the Day** et **#2 Trending Paper** sur [Hugging Face Daily Papers](https://huggingface.co/papers/2612.02442) !
 - **[2026.12]** 📄 Publication de [l'article Freehand](https://arxiv.org/abs/2612.02442) et mise en open source de `freehand-ai` sur [PyPI](https://pypi.org/project/freehand-ai/).
 
 ## Installation
@@ -117,10 +100,10 @@ Toutes les commandes, touches, commandes slash et paramètres sont décrits dans
 L'application de bureau est facultative : les fichiers, les modifications, Git et un terminal sont affichés à côté de
 la conversation, et elle partage ses sessions et ses paramètres avec le terminal.
 
-Des installeurs d'aperçu non signés (macOS Apple Silicon `.dmg`/`.zip` et Linux `.AppImage`) sont disponibles sur
-[GitHub Releases](https://github.com/microsoft/FreeHand/releases). Les versions macOS signées et notariées n'étant pas
-encore publiées, glissez **Freehand.app** dans **Applications** puis supprimez une fois l'attribut de quarantaine avant
-le premier lancement :
+Des installeurs d'aperçu non signés (macOS Apple Silicon `.dmg`/`.zip` et Linux `.AppImage`, `.deb` et `.rpm`) sont
+disponibles sur [GitHub Releases](https://github.com/microsoft/FreeHand/releases). Les versions macOS signées et
+notariées n'étant pas encore publiées, glissez **Freehand.app** dans **Applications** puis supprimez une fois
+l'attribut de quarantaine avant le premier lancement :
 
 ```bash
 xattr -cr /Applications/Freehand.app
@@ -161,6 +144,11 @@ décider de tout le reste.**
 | Quels outils utiliser (exécution) | des dizaines d'outils conçus à l'avance | un seul outil `bash`, à partir duquel le modèle construit ce dont la tâche a besoin |
 | Durée d'exécution d'une commande (exécution) | délais d'expiration et intervalles d'interrogation fixes | le modèle fixe le délai d'expiration de chaque commande et peut lancer des tâches en mode détaché |
 | Ce qui reste dans le contexte (mémoire) | compactage automatique à seuil fixe | le modèle gère son propre contexte pendant l'exécution |
+
+Le compactage automatique reste disponible en option et est désactivé par défaut. Si vous le préférez,
+activez-le dans **Settings → Context** ou dans `config.json` ;
+voir [docs/config.md](docs/config.md#optional-context-compaction).
+Son implémentation est adaptée de [pi](https://github.com/badlogic/pi-mono).
 
 Avant le début de la tâche, le modèle voit environ 0.35K jetons et un seul outil. Après chaque tour, il voit aussi son
 propre compteur : taille du contexte, jetons (avec la part mise en cache), coût et temps écoulé.

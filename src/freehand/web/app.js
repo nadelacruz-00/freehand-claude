@@ -2398,6 +2398,7 @@ function setStopping(on) {
 }
 function setState(state) {
   view.state = state;
+  if (syncModels() && state) prefetchModels();
   syncWaiting(state);
   queueMicrotask(() => dispatchEvent(new Event("freehand-state")));   // workspace tools follow the current session
   const busy = atWork(state);
@@ -2552,6 +2553,12 @@ async function loadOverview(cwd, current = () => true) {
   noticeFinished(data);
   if (view.cwd !== data.cwd) loadCommands(data.cwd);
   view.overview = data;
+  if (view.next?.model && view.next.models_scope !== data.models_scope) {
+    delete view.next.model;                          // a draft's model belongs to the connection it was picked on
+    delete view.next.models_scope;
+    keep("next", view.next);
+  }
+  syncModels();
   const moved = view.cwd !== data.cwd;
   view.cwd = data.cwd;
   if (moved) queueMicrotask(() => dispatchEvent(new Event("freehand-state")));
@@ -3421,7 +3428,8 @@ async function ensureSession() {
   view.next = null;
   keep("next", null);
   for (const key of ["model", "reasoning_effort"]) {
-    if (chosen[key] && chosen[key] !== view.state[key]) {
+    if (chosen[key] && chosen[key] !== view.state[key]
+        && (key !== "model" || chosen.models_scope === view.state.models_scope)) {
       setState((await api(at("config"), { key, value: chosen[key] })).state);
     }
   }
@@ -4093,6 +4101,7 @@ const nextModel = () => ({ model: view.next?.model || view.overview?.model,
                            reasoning_effort: view.next?.reasoning_effort || view.overview?.reasoning_effort });
 const chooseNext = (key, value) => {
   view.next = { ...(view.next || {}), [key]: value };
+  if (key === "model") view.next.models_scope = view.overview?.models_scope;
   keep("next", view.next);
   drawModel();
 };
@@ -4103,13 +4112,40 @@ const chooseNext = (key, value) => {
 const fetchModels = () => (view.session ? api(at("models"))
   : api(withCwd("/api/models")).then((got) => ({ ...got, current: nextModel().model })));
 
+const modelsScope = () => (view.session ? view.state : view.overview)?.models_scope;
+const modelsContext = () => JSON.stringify([view.session, modelsScope()]);
+
+function syncModels() {
+  const context = modelsContext();
+  if (view.modelsContext === context) return false;
+  view.modelsContext = context;
+  view.models = null;
+  view.modelsError = null;
+  view.modelsLoading = null;
+  if (document.querySelector(".pop.models")) closeMenus();
+  return true;
+}
+
 function prefetchModels() {
+  syncModels();
   if (view.modelsLoading) return view.modelsLoading;
-  view.modelsLoading = fetchModels()
-    .then((got) => { view.models = got.models || []; view.modelsError = null; })
-    .catch((err) => { if (!view.models) view.modelsError = err.message; })
-    .finally(() => { view.modelsLoading = null; });
-  return view.modelsLoading;
+  const context = view.modelsContext, scope = modelsScope();
+  // A response can arrive after switching away and back; only this context's latest request may fill its list.
+  const current = () => view.modelsLoading === loading && modelsContext() === context;
+  const loading = fetchModels()
+    .then((got) => {
+      if (!current()) return;
+      if (got.models_scope && got.models_scope !== scope) {
+        loadOverview().catch(() => {});              // the default connection changed while discovery was in flight
+        return;
+      }
+      view.models = got.models || [];
+      view.modelsError = null;
+    })
+    .catch((err) => { if (current() && !view.models) view.modelsError = err.message; })
+    .finally(() => { if (view.modelsLoading === loading) view.modelsLoading = null; });
+  view.modelsLoading = loading;
+  return loading;
 }
 
 const modelNow = () => (view.state ? view.state.pending?.model || view.state.model : nextModel().model);
@@ -4137,6 +4173,7 @@ const effortNow = () => (view.state ? view.state.pending?.reasoning_effort || vi
   : nextModel().reasoning_effort);
 
 function pickModelAndEffort() {
+  syncModels();
   const anchor = $("model");
   if (toggleMenuClosed(anchor)) return;
   closeMenus();
@@ -4175,23 +4212,19 @@ function pickModelAndEffort() {
     const typed = search.value.trim(), q = typed.toLowerCase(), now = modelNow();
     const matches = (name) => `${name} ${modelLabel(name)}`.toLowerCase().includes(q);
     list.replaceChildren();
-    if (!view.models) {
-      list.append(el("p", "empty", view.modelsError || "Loading models…"));
-      shown = [...new Set([...favorites, ...recall("freehand.recentModels", [])])].filter(matches);
-      if (typed && !shown.length) shown.push(typed);
-    } else {
-      // where the service names none (a gateway without /models), the model in use is still there to see
-      shown = [...new Set([...favorites, ...recall("freehand.recentModels", []), ...view.models,
-                           ...(now && !view.models.length ? [now] : [])])].filter(matches);
-      // a name the service does not list can still be used, as the terminal's /model takes it
-      if (typed && !shown.length) shown.push(typed);
-    }
+    const available = new Set(view.models || []);
+    // Where discovery is unavailable, the configured model and explicitly typed names still work, not global history.
+    if (view.models && !view.models.length && now) available.add(now);
+    const recent = recall("freehand.recentModels", []).filter((name) => available.has(name));
+    const starred = [...favorites].filter((name) => available.has(name));
+    if (!view.models) list.append(el("p", "empty", view.modelsError || "Loading models…"));
+    shown = [...new Set([...starred, ...recent, ...available])].filter(matches);
+    if (typed && !shown.length) shown.push(typed);     // a deliberate custom ID, never an advertised service model
     let section = "";
-    const recent = recall("freehand.recentModels", []);
     shown.forEach((name, i) => {
-      const group = favorites.has(name) ? "Favorites" : recent.includes(name) ? "Recent" : "All models";
+      const listed = available.has(name);
+      const group = listed && favorites.has(name) ? "Favorites" : recent.includes(name) ? "Recent" : "All models";
       if (group !== section) { list.append(el("h3", "model-heading", group)); section = group; }
-      const listed = view.models?.includes(name) || favorites.has(name) || recent.includes(name) || name === now;
       const button = el("button", name === now ? "current" : "");
       button.type = "button";
       button.tabIndex = -1;

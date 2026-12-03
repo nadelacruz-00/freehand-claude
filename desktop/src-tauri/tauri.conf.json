@@ -44,6 +44,17 @@
         "provides": [
           "freehand-desktop"
         ]
+      },
+      "rpm": {
+        "conflicts": [
+          "freehand-desktop"
+        ],
+        "obsoletes": [
+          "freehand-desktop"
+        ],
+        "provides": [
+          "freehand-desktop"
+        ]
       }
     },
     "macOS": {

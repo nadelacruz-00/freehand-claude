@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
 from prompt_toolkit.completion import Completer, Completion
@@ -41,6 +41,30 @@ def existing(raw: str, cwd: Path) -> Path | None:
         other = Path(re.sub(a + r"(?=[AP]M\.\w+$)", b, str(path)))
         if other != path and other.is_file():
             return other
+    return None
+
+
+def _image_file(raw: str, cwd: Path, *, shell_escaped: bool) -> Path | None:
+    """Try the literal filename first: backslashes may be part of a POSIX name or a Windows path separator."""
+    path = existing(raw, cwd)
+    if path is not None:
+        return path
+    if PureWindowsPath(raw).is_absolute():
+        # Terminal can paste Windows paths into WSL unchanged; wslpath knows the actual drive and UNC mounts.
+        if sys.platform != "linux":
+            return None
+        try:
+            out = subprocess.run(["wslpath", "-a", "-u", raw], capture_output=True, text=True, timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        translated = out.stdout.rstrip("\r\n")
+        if out.returncode == 0 and Path(translated).is_absolute():
+            return existing(translated, cwd)
+        return None
+    if shell_escaped:
+        unescaped = re.sub(r"\\(.)", r"\1", raw)
+        if unescaped != raw:
+            return existing(unescaped, cwd)
     return None
 
 
@@ -166,8 +190,8 @@ def find_images(text: str, cwd: Path, max_bytes: int = 4_000_000) -> tuple[list[
     problems: list[str] = []
     seen: set[Path] = set()
     for match in IMAGE_RE.finditer(text):
-        raw = match.group(1) or match.group(2) or re.sub(r"\\(.)", r"\1", match.group(3))
-        path = existing(raw, cwd)
+        raw = match.group(1) or match.group(2) or match.group(3)
+        path = _image_file(raw, cwd, shell_escaped=match.group(3) is not None)
         if path is None or path in seen:
             continue
         seen.add(path)
@@ -218,12 +242,12 @@ def clipboard_image() -> bytes | None:
 def image_path(text: str, cwd: Path) -> Path | None:
     """The image file that *text* names, when the whole text is one path (a file dragged into the terminal)."""
     raw = text.strip()
-    if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in "'\"":
+    quoted = len(raw) > 1 and raw[0] == raw[-1] and raw[0] in "'\""
+    if quoted:
         raw = raw[1:-1]
-    raw = re.sub(r"\\(.)", r"\1", raw)
     if "\n" in raw or not re.search(r"\.(png|jpe?g|gif|webp)$", raw, re.I):
         return None
-    return existing(raw, cwd)
+    return _image_file(raw, cwd, shell_escaped=not quoted)
 
 
 def run_shell(command: str, cwd: Path, max_chars: int = 40000,

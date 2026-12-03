@@ -1,6 +1,7 @@
 //! What Freehand's desktop shell decides without a window, kept apart so `cargo test` needs no GUI libraries.
 pub mod cli;
 pub mod devproxy;
+pub mod updates;
 pub mod http;
 pub mod notice;
 pub mod recovery;
@@ -10,13 +11,19 @@ pub mod thumbnail;
 
 use url::Url;
 
-/// The page's address as `freehand web --background` prints it: first line, JSON with a local `url` and a token.
-pub fn parse_address(stdout: &str) -> Option<String> {
+/// The page's address as `freehand web --background` prints it (first line, JSON with a local `url` and a token),
+/// and whether a busy older build is still serving it (`stale`).
+pub fn parse_server(stdout: &str) -> Option<(String, bool)> {
     let first = stdout.lines().next()?;
     let value: serde_json::Value = serde_json::from_str(first).ok()?;
     let url = Url::parse(value.get("url")?.as_str()?).ok()?;
     let token = url.query_pairs().any(|(key, value)| key == "token" && !value.is_empty());
-    (url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && token).then(|| url.to_string())
+    let stale = value.get("stale").and_then(serde_json::Value::as_bool) == Some(true);
+    (url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && token).then(|| (url.to_string(), stale))
+}
+
+pub fn parse_address(stdout: &str) -> Option<String> {
+    parse_server(stdout).map(|(address, _)| address)
 }
 
 /// `http://host:port` of an address, or "" for one that does not parse (which then matches nothing).
@@ -54,6 +61,9 @@ mod tests {
     fn the_address_must_be_local_http_with_a_token() {
         let ok = "{\"url\": \"http://127.0.0.1:8123/?token=abc\"}\nmore";
         assert_eq!(parse_address(ok).as_deref(), Some("http://127.0.0.1:8123/?token=abc"));
+        assert_eq!(parse_server(ok).unwrap().1, false);
+        let stale = "{\"url\": \"http://127.0.0.1:8123/?token=abc\", \"stale\": true}";
+        assert_eq!(parse_server(stale).unwrap().1, true, "a busy older build still serves the page");
         for bad in ["", "not json", "{\"url\": \"https://127.0.0.1:8123/?token=a\"}",
                     "{\"url\": \"http://example.com:8123/?token=a\"}", "{\"url\": \"http://127.0.0.1:8123/\"}",
                     "{\"url\": \"http://127.0.0.1:8123/?token=\"}", "{\"url\": 4}"] {

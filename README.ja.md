@@ -22,22 +22,6 @@
 > 🧭 **Freehand は AgentOpt シリーズの一つです**。シリーズはエージェントシステムの各部分を扱います：[SkillLens](https://microsoft.github.io/SkillLens/) · [SkillOpt](https://microsoft.github.io/SkillOpt/) · [Resource2Skill](https://microsoft.github.io/Resource2Skill/) · [EnvOpt](https://microsoft.github.io/EnvOpt/) · [EvalOpt](https://microsoft.github.io/EvalOpt/) · **Freehand**。詳しくは [AgentOpt シリーズのページ](https://microsoft.github.io/SkillOpt/agentopt/) をご覧ください。
 <!-- agentopt-series-line:end -->
 
-<p align="center">
-  <a href="https://huggingface.co/papers/2612.02442">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-daily-1-dark.svg">
-      <img src="docs/assets/hf-daily-1-light.svg" alt="Hugging Face Daily Papers: #1 Paper of the Day" width="212" height="64">
-    </picture>
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://huggingface.co/papers/trending">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-trending-2-dark.svg">
-      <img src="docs/assets/hf-trending-2-light.svg" alt="Hugging Face: #2 Trending Paper" width="205" height="64">
-    </picture>
-  </a>
-</p>
-
 **判断をモデルに委ねるエージェントハーネスです。**
 
 Freehand は、フロンティアモデルに約 200 語の実行環境の説明と
@@ -59,7 +43,6 @@ Codex、Claude Code、Gemini CLI、OpenCode、Pi、DeepSeek Harness と比較し
 
 ## ニュース
 
-- **[2026.12]** 🏆 **Freehand** が [Hugging Face Daily Papers](https://huggingface.co/papers/2612.02442) で **デイリー1位（#1 Paper of the Day）** および **トレンド2位（#2 Trending Paper）** を獲得しました！
 - **[2026.12]** 📄 [Freehand の論文](https://arxiv.org/abs/2612.02442) を公開し、`freehand-ai` を [PyPI](https://pypi.org/project/freehand-ai/) でオープンソース化しました。
 
 ## インストール
@@ -111,7 +94,7 @@ freehand web              # the same sessions in a browser window
 
 デスクトップアプリは必須ではありません。ファイル、変更内容、Git、ターミナルが会話の横に並び、セッションと設定はターミナル版と共有されるため、一方で始めたセッションをもう一方で続けられます。
 
-未署名のプレビュー版インストーラー（macOS Apple Silicon 向け `.dmg`/`.zip` および Linux 向け `.AppImage`）は
+未署名のプレビュー版インストーラー（macOS Apple Silicon 向け `.dmg`/`.zip` および Linux 向け `.AppImage`、`.deb`、`.rpm`）は
 [GitHub Releases](https://github.com/microsoft/FreeHand/releases) からダウンロードできます。署名・公証済みの macOS
 ビルドはまだ公開していないため、**Freehand.app** を **Applications** にドラッグした後、初回起動前にターミナルで一度だけ次を実行して検疫属性を解除してください：
 
@@ -148,6 +131,10 @@ https://github.com/user-attachments/assets/ed6a45ba-9923-444d-b872-0a55e5368f16
 | 使うツール（実行） | あらかじめ設計された数十個のツール | `bash` ツール一つ（タスクに必要なものはモデルがそこから組み立てる） |
 | コマンドの実行時間（実行） | 固定のタイムアウトとポーリング間隔 | モデルがコマンドごとにタイムアウトを設定（ジョブのデタッチ実行も可能） |
 | コンテキストに残すもの（記憶） | 固定しきい値での自動圧縮 | モデルが実行時に自身のコンテキストを管理 |
+
+自動圧縮もオプションとして用意されており、既定ではオフです。使いたい場合は **Settings → Context** または
+`config.json` で有効にできます。詳しくは [docs/config.md](docs/config.md#optional-context-compaction) をご覧ください。
+実装は [pi](https://github.com/badlogic/pi-mono) を基にしています。
 
 タスクの開始前にモデルが目にするのは、約
 0.35K トークンとツール一つだけです。さらに各ターンの後には、自身のメーターも表示されます。内容は、コンテキストサイズ、トークン数（キャッシュされた分を含む）、コスト、経過時間です。

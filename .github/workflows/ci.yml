@@ -185,6 +185,8 @@ jobs:
         run: |
           cargo test --locked -p freehand-desktop-core
           cargo check --locked -p freehand-desktop
+      - run: npm run test:updates
+        working-directory: desktop
 
   result:
     name: CI result

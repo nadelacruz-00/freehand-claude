@@ -16,7 +16,8 @@ The shared checks include:
 - standard-library runtime imports on Python 3.9;
 - installation through `install.sh` on Linux;
 - a clean desktop `npm ci`, `npm audit --audit-level=moderate` including build dependencies, and
-  `npm run test:build-deps` to exercise the patched build libraries;
+  `npm run test:build-deps` to exercise the patched build libraries, plus `npm run test:updates` for offline
+  release discovery, installation guards, real updater architecture selection, metadata merging and draft protection;
 - a final result that rejects failed, cancelled, missing or unexpectedly skipped checks.
 
 Release callers always run the full shared checks, even for documentation-only release commits. The light path and
@@ -69,11 +70,49 @@ A configured workflow is not evidence that a signed installer has shipped. See
    by the workflow files.
 4. For PyPI, push the matching `vX.Y.Z` tag only when publication is intended. The workflow re-runs the shared
    checks, verifies the tag against the package version, builds and publishes.
-5. For desktop, select the intended release ref in **Desktop release (explicit)**. Leave `publish` false for an
-   artifact-only build; macOS builds always require signing and notarization credentials so unsigned macOS
-   installers are not produced. Publishing also requires matching CLI/desktop versions and creates a draft GitHub
-   release, not an automatic public announcement.
-6. On clean target machines, verify installation, sign-in, a small task, interrupt/resume and uninstall. For desktop
-   releases, also verify signatures/notarization and the update path before making installers public.
+5. For desktop, select the intended release ref in **Desktop release (explicit)** and choose `channel=preview`
+   (the default, includes GitHub prereleases) or `stable`. Leave `publish` false for an artifact-only build.
+   macOS normally requires signing and notarization credentials. The explicit `allow_unsigned=true` exception is
+   permitted only for previews; those Mac apps offer manual downloads, not automatic installation. Stable builds
+   require a stable version and signed/notarized Mac artifacts. All builds require matching CLI/desktop versions.
+6. With `publish=true`, the native builders still never upload anything. Only after CI and all platforms succeed does
+   one publishing job merge their files, then create a draft for the selected commit. It joins every platform's update
+   entry (both Mac architectures, Linux AppImage and deb, Windows NSIS and MSI) into one `latest.json`, keeps the RPM,
+   arm64 deb and DMGs as downloads, and includes `SHA256SUMS-desktop.txt`. The draft's prerelease flag matches the
+   chosen channel. No public release is overwritten.
+   An existing draft is also refused: after investigating a partial upload, remove only that draft explicitly before
+   retrying. An existing tag must resolve to the selected commit; never move a published tag to retry a build.
+7. On clean target machines, verify installation, sign-in, a small task, interrupt/resume and uninstall. Before making
+   the draft public, verify the signatures/notarization and perform the desktop update acceptance tests below.
+   For RPM, use a clean Fedora x86_64 machine to install with dnf, query the installed version with
+   `rpm -q freehand`, launch from the application menu, upgrade and remove with dnf (see the
+   [RPM instructions](../desktop/README.md#install-the-rpm-on-fedora)).
 
 Do not treat local partial test results or dependency-audit success as a substitute for the complete release checks.
+
+## Desktop update acceptance
+
+The official feed is `microsoft/FreeHand` GitHub releases. The application stores its update channel explicitly;
+plain numeric preview versions are not treated as stable automatically. Release discovery uses only public metadata
+and never needs the user's GitHub or model credentials. After selecting a newer version, the native updater is pinned
+to that release's `latest.json`. Every update archive is checked against the minisign public key built into the app,
+and native macOS signature verification remains enabled.
+
+Before advertising automatic updates, test two consecutive signed builds with the same Developer ID identity:
+
+1. Install the older build on clean Apple Silicon and Intel Macs; repeat Intel-to-Apple-Silicon selection under Rosetta.
+   Check a preview release with a numeric version, and check that a stable client does not select a prerelease.
+2. Download, choose **Later**, then check again. Confirm it offers installation without redownloading. Restart the app
+   and confirm that a new check downloads and verifies the update again, and still asks before installing.
+3. Try with a running turn and with an integrated terminal. Both must block installation; drafts must survive the
+   eventual restart. Refused shutdowns, offline checks, damaged downloads and signature mismatches must not quit
+   the app.
+4. Install and confirm the new app **and bundled CLI** versions, service restart, and retained sessions/settings/drafts.
+   Repeat on Linux x64 for AppImage and deb, and on Windows x64 for the NSIS installer, including
+   package-manager permission failure and service recovery.
+   RPM clients should offer the matching RPM download for a manual dnf upgrade, not an AppImage or deb.
+5. For an unsigned preview, confirm the button opens the correct architecture's official installer instead of native
+   installation. Clearly label the manual-install requirement in the release notes.
+
+The published 0.1.0/0.1.1 Electron clients require a one-time manual installation of the first Tauri release.
+Repository code and offline tests cannot retroactively repair those binaries or prove a signed end-to-end upgrade.

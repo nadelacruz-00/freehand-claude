@@ -226,6 +226,12 @@
   };
   // strings with a number or a name in them
   const patterns = [
+    [new RegExp("^(?:The files could not be restored: )?Cannot restore files: nested Git repository at "
+      + "([\\s\\S]+)\\. The checkpoint does not contain its files or history\\. "
+      + "No files were changed; checkpoints were kept\\. "
+      + "Restore other files individually or use Git for this repository\\.$"),
+    "无法还原文件：此操作会影响内嵌 Git 仓库「$1」。检查点未备份该仓库的文件和历史。"
+      + "未改动任何文件，检查点已保留。请单独还原其他文件，或使用 Git 处理此仓库。"],
     [/^Retrying in (\d+)s$/, "$1 秒后重试"],
     [/^Reconnecting (\d+\/\d+)$/, "正在重新连接 $1"],
     [/^Retrying request (\d+\/\d+)$/, "正在重试请求 $1"],
@@ -498,7 +504,7 @@
   // summaries, the footers of replies)
   const excluded = "#log .say,#log .you,#log .step,code,pre,.math,textarea,.file-name,.commit-row,"
     + ".palette-option,#title,.terminal-screen,.d-body,.diagnostic,.model-status,#next-question-text,.raw";
-  const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#toasts,.termdock,#log .welcome,"
+  const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,#log .welcome,"
     + "#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
     + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest";
   function update() {

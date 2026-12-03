@@ -22,22 +22,6 @@
 > 🧭 **Freehand는 AgentOpt 시리즈의 일부입니다**. 이 시리즈는 에이전트 시스템의 각 부분을 다룹니다: [SkillLens](https://microsoft.github.io/SkillLens/) · [SkillOpt](https://microsoft.github.io/SkillOpt/) · [Resource2Skill](https://microsoft.github.io/Resource2Skill/) · [EnvOpt](https://microsoft.github.io/EnvOpt/) · [EvalOpt](https://microsoft.github.io/EvalOpt/) · **Freehand**. 자세한 내용은 [AgentOpt 시리즈 페이지](https://microsoft.github.io/SkillOpt/agentopt/)를 참고하세요.
 <!-- agentopt-series-line:end -->
 
-<p align="center">
-  <a href="https://huggingface.co/papers/2612.02442">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-daily-1-dark.svg">
-      <img src="docs/assets/hf-daily-1-light.svg" alt="Hugging Face Daily Papers: #1 Paper of the Day" width="212" height="64">
-    </picture>
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://huggingface.co/papers/trending">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-trending-2-dark.svg">
-      <img src="docs/assets/hf-trending-2-light.svg" alt="Hugging Face: #2 Trending Paper" width="205" height="64">
-    </picture>
-  </a>
-</p>
-
 **결정을 모델에게 맡기는 에이전트 하네스입니다.**
 
 Freehand는 프런티어 모델에게 약 200단어 분량의 실행 환경 설명과 `bash` 도구 하나를 제공하고, 자신의 컨텍스트를 직접
@@ -61,7 +45,6 @@ DeepSeek Harness와 비교한 결과, 실행한 모든 설정에서 가장 높�
 
 ## 소식
 
-- **[2026.12]** 🏆 **Freehand**가 [Hugging Face Daily Papers](https://huggingface.co/papers/2612.02442)에서 **오늘의 논문 1위(#1 Paper of the Day)** 및 **트렌딩 2위(#2 Trending Paper)**에 올랐습니다!
 - **[2026.12]** 📄 [Freehand 논문](https://arxiv.org/abs/2612.02442)을 공개하고 `freehand-ai`를 [PyPI](https://pypi.org/project/freehand-ai/)에 오픈소스로 출시했습니다.
 
 ## 설치
@@ -114,7 +97,7 @@ freehand web              # the same sessions in a browser window
 
 데스크톱 앱은 선택 사항입니다. 파일, 변경 사항, Git, 터미널이 대화 옆에 표시되며, 세션과 설정을 터미널과 공유하므로 한쪽에서 시작한 세션을 다른 쪽에서 이어갈 수 있습니다.
 
-서명되지 않은 미리 보기 설치 파일(macOS Apple Silicon `.dmg`/`.zip` 및 Linux `.AppImage`)은
+서명되지 않은 미리 보기 설치 파일(macOS Apple Silicon `.dmg`/`.zip` 및 Linux `.AppImage`, `.deb`, `.rpm`)은
 [GitHub Releases](https://github.com/microsoft/FreeHand/releases)에서 다운로드할 수 있습니다. 서명 및 공증된 macOS
 빌드는 아직 배포되지 않았으므로, **Freehand.app**을 **Applications**로 옮긴 뒤 처음 실행하기 전에 터미널에서 다음 명령을 한 번 실행해 격리 속성을 해제하세요.
 
@@ -155,6 +138,10 @@ https://github.com/user-attachments/assets/ed6a45ba-9923-444d-b872-0a55e5368f16
 | 사용할 도구(실행) | 미리 설계된 수십 개의 도구 | `bash` 도구 하나, 작업에 필요한 것은 모델이 이 도구로 직접 만듦 |
 | 명령 실행 시간(실행) | 고정된 타임아웃과 폴링 간격 | 모델이 명령마다 타임아웃을 정하고, 작업을 백그라운드로 분리해 실행할 수도 있음 |
 | 컨텍스트에 남길 내용(메모리) | 고정 임계값에서의 자동 압축 | 모델이 실행 중에 자신의 컨텍스트를 직접 관리 |
+
+자동 압축도 선택 기능으로 제공되며 기본값은 꺼짐입니다. 원한다면 **Settings → Context** 또는 `config.json`에서
+켤 수 있습니다. 자세한 내용은 [docs/config.md](docs/config.md#optional-context-compaction)를 참고하세요.
+구현은 [pi](https://github.com/badlogic/pi-mono)에서 가져와 수정했습니다.
 
 작업이 시작되기 전에 모델이 보는 것은 약 0.35K 토큰과 도구 하나뿐입니다. 매 턴이 끝난 뒤에는 자신의 미터기도 보게
 됩니다. 여기에는 컨텍스트 크기, 토큰 수(캐시된 비율 포함), 비용, 경과 시간이 표시됩니다.

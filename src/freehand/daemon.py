@@ -88,6 +88,11 @@ def ensure(cwd: Path) -> dict[str, Any]:
         # Older servers can exit before the shutdown response finishes arriving.
         try:                                              # idle and out of date: replaced
             _call(state, "/api/shutdown", {})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409:
+                raise
+            # A task started after the ping: keep tracking this server rather than starting a second one.
+            return {"url": state["url"], "version": answer.get("version"), "reused": True, "stale": True}
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             pass
         end = time.time() + 10

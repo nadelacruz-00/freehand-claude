@@ -37,11 +37,28 @@ desktop/
 
 ## Supported platforms
 
-Desktop builds target **macOS (Apple Silicon and Intel)**, **Linux x64** (AppImage and deb), **Linux arm64** (deb)
+Desktop builds target **macOS (Apple Silicon and Intel)**, **Linux x64** (AppImage, deb and RPM), **Linux arm64** (deb)
 and **Windows x64** (NSIS and MSI installers). The release workflow builds each one on a native runner.
 **Native Windows CLI and web support: coming soon.** The Windows desktop build bundles the same CLI, but Freehand
 does not test the CLI on native Windows yet, so treat that build as a preview. The CLI and web interface support macOS
 and Linux, including Linux under WSL2; WSL2 desktop GUI builds are not a release target.
+
+## Install the RPM on Fedora
+
+Download the `Freehand-VERSION-1.x86_64.rpm` asset from
+[GitHub Releases](https://github.com/microsoft/FreeHand/releases) when available, replacing `VERSION` below with
+that release's version. Install it with dnf so dependencies and installed files are managed by the system:
+
+```sh
+sudo dnf install ./Freehand-VERSION-1.x86_64.rpm
+rpm -q freehand                          # show the installed version
+sudo dnf remove freehand                 # uninstall the app
+```
+
+Launch **Freehand** from your desktop's application menu. The package includes the CLI; no separate Python or Node
+installation is needed. A newer downloaded RPM can be installed with the same `dnf install ./...rpm` command.
+These are standalone release assets, not a configured dnf repository. Uninstalling the package does not delete your
+sessions and credentials in `~/.freehand`.
 
 ## Run from source
 
@@ -78,6 +95,10 @@ corner (`ui/notice.html`, `src-tauri/src/notice.rs`), not a system notification:
 without an Apple team signature. A click on the card opens its session.
 
 ## Build installers
+
+Build on the target OS/architecture so the bundled CLI matches Electron. Linux builds also need `rpmbuild` and xz:
+install `rpm xz-utils` with apt on Ubuntu, or `rpm-build xz` with dnf on Fedora. The release workflow installs these
+build tools on its Ubuntu x64 runner.
 
 ```bash
 npm run dist       # all installers for this system, in desktop/target/release/bundle/
@@ -145,9 +166,42 @@ Both desktop and PyPI releases must first pass the same [shared CI checks](../do
 release commit. Check the owner/repository in `src-tauri/tauri.conf.json` (the updater endpoint) before using a fork.
 Updating a macOS application requires the same signing identity.
 
-Installed builds check the feed and ask before downloading and before restarting to install. Installation waits
-for agent tasks and integrated terminals to finish, then shuts down the old service. Development builds do not check.
-No signed release is produced merely by having this configuration in the repository.
+### Release and update channels
+
+`channel` is a workflow input, built into the installed application (`FREEHAND_UPDATE_CHANNEL`):
+
+- **preview** (default): discovers public GitHub releases including prereleases, even when their version is plain
+  `0.2.0` rather than `0.2.0-beta.1`. Discovery considers the latest 100 releases and compares Semantic Versions.
+- **stable**: uses GitHub's latest stable release and excludes both GitHub prereleases and prerelease version strings.
+  A stable build requires a stable version and signed, notarized Mac builds; `allow_unsigned=true` is for previews.
+
+Neither channel installs an older or equal version. A channel is selected at build time, not inferred from the version
+suffix. There is no periodic background polling or download without confirmation. The official repository is fixed
+in `core/src/updates.rs` and `src-tauri/tauri.conf.json`; forks must change both before distributing installers.
+
+### Checking and installing updates
+
+Use **Help → Check for Updates…** in an installed release. Installed builds also check once shortly after startup;
+development builds do not check.
+
+- The updater is pinned to the selected release's `latest.json`, never GitHub's stable-only latest address, and checks
+  every update archive against the minisign public key built into the app.
+- Signed Mac applications update in place; an Intel build running under Rosetta moves to the Apple Silicon one.
+  Ad-hoc signed Mac previews (`FREEHAND_MAC_SIGNED` is not `true`) offer the matching official DMG instead.
+- Linux AppImage and deb installations and Windows installations update in place. RPM installations offer the
+  matching RPM for a manual dnf upgrade; they do not switch package formats. Missing or unsupported packages link to
+  the release page, never a package for another architecture.
+- Downloading and restarting each require a separate confirmation. **Later** keeps the downloaded update ready for
+  another check during the current app session, without another download.
+- Running tasks or integrated terminals block installation. Draft saving and service shutdown must succeed first.
+  An installer failure after shutdown reconnects the local service, with **Service Health & Recovery** available if
+  that fails. Discovery failures are not reported as "up to date".
+
+After an app update, a busy older background service keeps serving until its work ends: the page says so, and the
+app replaces the service once it is idle, keeping drafts and the selected conversation.
+
+No signed release is produced merely by having this configuration in the repository. Users of the Electron builds
+(0.1.0/0.1.1) must install the first Tauri release manually once.
 
 The app offers startup retry, a development CLI picker, data-folder access, and **Help → Service Health & Recovery**.
 The server stores drafts/preferences independently of the HTTP port. Desktop changes also have a private local

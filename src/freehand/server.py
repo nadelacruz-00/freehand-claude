@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import __version__, export, mcp, modelicons, session, ui, usercommands, workbench
+from freehand import __version__, connections, export, mcp, modelicons, session, ui, usercommands, workbench
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import plan_signs
@@ -221,6 +221,7 @@ class Hub:
         self.token = secrets.token_urlsafe(24)
         self.controllers: dict[str, Controller] = {}
         self.lock = threading.Lock()
+        self._signin_lock = threading.Lock()
         self.signin: dict[str, Any] = {}             # the ChatGPT sign-in under way, if any: its address, how it ended
         self.build = ""                              # set by a background server (daemon.py), for its client
         self.active = time.time()                    # the last request: a background server ends once idle
@@ -410,6 +411,7 @@ class Hub:
                 "cwd": str(cwd) if cwd else None, "no_project": no_project,
                 "home": str(Path.home()), "sessions": rows,
                 "model": fresh.get("model"), "reasoning_effort": fresh.get("reasoning_effort"),
+                "models_scope": ui.models_scope(fresh),
                 "projects": projects, "projects_total": total, "pinned": pinned,
                 "trust": session.trust(cwd) if cwd else None, "project": session.project_key(cwd) if cwd else None,
                 "efforts": list(ui.EFFORTS),
@@ -443,6 +445,12 @@ class Hub:
                      "present": claude_in, "source": "sign-in" if claude_in else "",
                      "detail": str(claude.get("email") or claude.get("plan") or "") if claude_in else "",
                      "provider": providers.ANTHROPIC, "primary": True})
+        from freehand.runtime import copilot
+        ready = copilot.ready()
+        rows.append({"id": "copilot", "name": "GitHub Copilot", "label": "GitHub Copilot",
+                     "present": ready, "source": "sign-in" if ready else "",
+                     "detail": copilot.cached_status().get("login", ""), "provider": providers.COPILOT,
+                     "primary": True})
         saved = store.api_keys()
         for name, (label, prov, env) in KEYS.items():
             source = "environment" if os.environ.get(env) else "saved" if saved.get(env) else ""
@@ -462,6 +470,8 @@ class Hub:
         except Exception:                       # a provider this version does not know: not one of the rows
             return None
         base = str(s.get("api_base") or own).rstrip("/")
+        if name == providers.COPILOT:
+            return "copilot"
         if name == providers.RESPONSES:
             return None if base != own else "chatgpt" if plan_signs(s) else "openai"
         if name == providers.ANTHROPIC and str(s.get("auth") or "") == "claude":
@@ -476,7 +486,8 @@ class Hub:
         from freehand import connections
         s = session.load_settings()
         user = session.user_file()
-        return {"credentials": self.credentials(), "signin": {k: self.signin.get(k) for k in ("url", "error", "done")},
+        return {"credentials": self.credentials(),
+                "signin": {k: self.signin.get(k) for k in ("url", "error", "done", "code", "service")},
                 "provider": s.get("provider") or providers.RESPONSES,
                 "model": session.new_config(cwd or self.cwd, interactive=True).get("model"),
                 "current": self.current_service(s),
@@ -497,13 +508,17 @@ class Hub:
             raise ApiError(400, "No key was given.")
         _, provider, env = KEYS[service]
         store = auth.Store()
-        others = store.has_login() or any(providers.api_key(v[2]) for v in KEYS.values())
+        from freehand.runtime import copilot
+        others = store.has_login() or copilot.ready() or any(providers.api_key(v[2]) for v in KEYS.values())
         store.set_api_key(env, key.strip())
         if make_default or not others:
             session.set_default_provider(provider, self.preset(service))
 
     def use_service(self, service: str) -> None:
         """Make an already-configured built-in service (or chatgpt) the default for new sessions."""
+        if service == "copilot":
+            session.set_default_provider(providers.COPILOT)
+            return
         if service == "chatgpt":
             session.set_default_provider(providers.RESPONSES, self.preset(service))
             return
@@ -533,12 +548,50 @@ class Hub:
         store = auth.Store()
         if service in KEYS:
             store.set_api_key(KEYS[service][2], None)
+        elif service == "copilot":
+            from freehand.runtime import copilot
+            try:
+                copilot.invoke("logout")
+            except copilot.CopilotError as exc:
+                raise ApiError(400, str(exc)) from None
         elif service == "chatgpt":
             auth.logout(store)
         elif service == "claude":
             auth.claude_logout(store)
         else:
             raise ApiError(400, "There is no such credential.")
+
+    def sign_in_copilot(self) -> dict[str, Any]:
+        from freehand.runtime import copilot
+        if not copilot.available():
+            raise ApiError(400, copilot.INSTALL)
+        state: dict[str, Any] = {"url": None, "code": None, "error": None, "done": False, "service": "copilot"}
+        ready = threading.Event()
+
+        def notify(message: dict) -> None:
+            if message.get("login"):
+                state.update(message["login"])
+                ready.set()
+
+        def run() -> None:
+            try:
+                result = copilot.invoke("login", notify=notify, timeout=600)
+                if not result.get("authenticated"):
+                    raise copilot.CopilotError("GitHub Copilot sign-in was not completed.")
+                state["done"] = True
+            except copilot.CopilotError as exc:
+                state["error"] = str(exc)
+            except Exception:
+                state["error"] = "Could not sign in with GitHub Copilot. Check the SDK installation and network."
+            finally:
+                ready.set()
+        with self._signin_lock:
+            if self.signin.get("service") == "copilot" and not (self.signin.get("done") or self.signin.get("error")):
+                return dict(self.signin)
+            self.signin = state
+        threading.Thread(target=run, name="freehand-copilot-signin", daemon=True).start()
+        ready.wait(1)
+        return dict(state)
 
     def sign_in(self, service: str = "chatgpt") -> dict[str, Any]:
         """Start a browser sign-in: the browser part happens at the address returned, and settings() says when
@@ -564,7 +617,7 @@ class Hub:
         self.signin = state
         threading.Thread(target=run, name="freehand-signin", daemon=True).start()
         ready.wait(20)
-        return {k: state[k] for k in ("url", "error", "done")}
+        return {k: state.get(k) for k in ("url", "error", "done", "code", "service")}
 
     def remove(self, sid: str) -> None:
         """Take a session out of the list. Its directory is moved to trash/ under Freehand's home, not deleted."""
@@ -770,7 +823,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.get(url.path, query)
         except workbench.WorkbenchError as exc:
-            self.json({"error": str(exc), "code": "workbench"}, exc.status)
+            self.json({"error": str(exc), "code": exc.code}, exc.status)
         except ApiError as exc:
             self.json(exc.payload, exc.status)
         except (ControlError, session.SettingsError) as exc:
@@ -811,10 +864,11 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["api", "models"]:              # before there is a session: what one started here could use
             cfg = session.new_config(hub.location(query) or hub.cwd, interactive=True)
             try:
-                self.json({"models": ui.models_now(cfg), "current": cfg.get("model")})
+                self.json({"models": ui.models_now(cfg), "current": cfg.get("model"),
+                           "models_scope": ui.models_scope(cfg)})
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
-                why = str(exc) if isinstance(exc, LookupError) else f"Could not list models: {exc}"
-                raise ApiError(502, why) from None
+                code, message = connections.discovery_error(exc)
+                raise ApiError(502, message, code="discovery_" + code) from None
         elif len(parts) == 3 and parts[:2] == ["api", "model-icons"] and parts[2].endswith(".svg"):
             body = modelicons.svg(parts[2][:-4])
             if body is None:
@@ -924,10 +978,12 @@ class Handler(BaseHTTPRequestHandler):
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "models":
             c = hub.controller(parts[2])
             try:
-                self.json({"models": ui.models_now(c.agent.cfg), "current": c.agent.cfg.get("model")})
+                cfg = c.agent.cfg.copy()
+                self.json({"models": ui.models_now(cfg), "current": cfg.get("model"),
+                           "models_scope": ui.models_scope(cfg)})
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
-                why = str(exc) if isinstance(exc, LookupError) else f"Could not list models: {exc}"
-                raise ApiError(502, why) from None
+                code, message = connections.discovery_error(exc)
+                raise ApiError(502, message, code="discovery_" + code) from None
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
             raw_after = self.headers.get("Last-Event-ID") or query.get("after")
             after = int(raw_after) if raw_after and raw_after.isdigit() else None
@@ -989,7 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
             self.json(exc.payload, exc.status)
         except workbench.WorkbenchError as exc:
-            self.json({"error": str(exc), "code": "workbench"}, exc.status)
+            self.json({"error": str(exc), "code": exc.code}, exc.status)
         except (ControlError, session.SettingsError) as exc:
             self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
         except Exception as exc:  # noqa: BLE001
@@ -1038,6 +1094,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "login"]:
             if data.get("service") in ("chatgpt", "claude"):
                 return {"signin": hub.sign_in(str(data["service"]))}
+            if data.get("service") == "copilot":
+                return {"signin": hub.sign_in_copilot()}
             hub.save_key(str(data.get("service")), str(data.get("key") or ""),
                          make_default=bool(data.get("default")))
             return hub.settings(hub.location(data))

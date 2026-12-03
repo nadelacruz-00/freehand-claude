@@ -170,3 +170,6 @@
 .act-card:not(:hover, :focus-within) :is(.act-review, .act-stop:not(:disabled)) { opacity: 0; }
 .act-stop:disabled { opacity: .6; }
 .act-card .act-empty { grid-column: 1 / -1; }
+
+/* Keep the provenance beside the editable limits, including on narrow settings pages. */
+.model-limit-note { margin: 0 0 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }

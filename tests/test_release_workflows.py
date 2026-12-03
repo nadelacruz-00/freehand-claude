@@ -44,7 +44,7 @@ def test_shared_checks_cover_supported_platforms_browser_runtime_install_and_dep
     assert "--python 3.9" in job(source, "runtime-python39")
     assert 'sh install.sh' in job(source, "install-script")
     dependencies = job(source, "desktop-dependencies")
-    commands = ("npm ci", "npm audit --audit-level=moderate", "npm run test:build-deps")
+    commands = ("npm ci", "npm audit --audit-level=moderate", "npm run test:build-deps", "npm run test:updates")
     positions = [dependencies.index(command) for command in commands]
     assert positions == sorted(positions)
     assert "--omit" not in dependencies
@@ -150,7 +150,7 @@ def test_release_collects_installers_and_joins_the_update_feed(tmp_path):
             (bundle / name).write_text("installer")
             if not name.endswith(".dmg"):
                 (bundle / (name + ".sig")).write_text(f"signed {name}\n")
-        release.collect(bundle, tmp_path / "out", label, key)
+        release.collect(bundle, tmp_path / "out", label, key, True)
     out = sorted(path.name for path in (tmp_path / "out").iterdir())
     assert "Freehand_macos-arm64.app.tar.gz" in out and "Freehand.dmg" in out
     feed = release.manifest(tmp_path / "out", "0.1.1", "microsoft/FreeHand")
@@ -160,3 +160,85 @@ def test_release_collects_installers_and_joins_the_update_feed(tmp_path):
     assert platforms["windows-x86_64"]["url"].endswith("x64-setup.exe")
     assert platforms["windows-x86_64-msi"]["signature"] == "signed msi/Freehand_0.1.1_x64_en-US.msi"
     assert feed["version"] == "0.1.1" and feed["pub_date"].endswith("Z")
+
+
+def test_desktop_checks_use_the_built_in_channel_and_rosetta_architecture():
+    source = (ROOT / "desktop/src-tauri/src/updates.rs").read_text()
+    assert 'option_env!("FREEHAND_UPDATE_CHANNEL")' in source and 'None => "preview"' in source
+    assert 'option_env!("FREEHAND_MAC_SIGNED") == Some("true")' in source
+    assert "sysctl.proc_translated" in source and 'builder.target(format!("darwin-{}", arch()))' in source
+    assert "bundle_type()" in source                    # deb, rpm and AppImage each keep their own format
+    assert "pick::feed_url(&tag)" in source              # pinned to the chosen release, not GitHub's /latest
+
+
+def test_desktop_publishing_joins_all_platforms_and_never_lets_builders_upload():
+    source = (WORKFLOWS / "desktop-release.yml").read_text()
+    package = job(source, "package")
+    assert "gh release" not in package and "contents: write" not in package and "GH_TOKEN" not in package
+    assert "npm run test:updates" in package
+    assert "stapler validate" in package and "spctl --assess" in package
+    assert "FREEHAND_UPDATE_CHANNEL: ${{ inputs.channel }}" in package
+    assert "FREEHAND_MAC_SIGNED: ${{ !inputs.allow_unsigned }}" in package
+    assert package.index("desktop_release.py settings") < package.index("npx tauri build")
+    assert "options: [preview, stable]" in source and "default: preview" in source
+    assert "group: desktop-release" in source and "cancel-in-progress: false" in source
+    publishing = job(source, "publish")
+    assert "needs: [checks, package]" in publishing
+    assert "if: inputs.publish" in publishing
+    assert "always()" not in publishing and "continue-on-error" not in source
+    assert publishing.index("desktop_release.py merge") < publishing.index("desktop_release.py publish")
+    assert "'${{ github.sha }}'" in publishing and "--clobber" not in source
+
+
+def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_formats():
+    packaging = job((WORKFLOWS / "desktop-release.yml").read_text(), "package")
+    assert 'label: linux-x64, bundles: "deb,appimage,rpm"' in packaging
+    linux = re.search(r"(?ms)^      - name: Install Linux build libraries\n(.*?)(?=^      - )", packaging)
+    assert linux and "if: runner.os == 'Linux'" in linux.group(1) and "rpm xz-utils" in linux.group(1)
+    assert packaging.index("Install Linux build libraries") < packaging.index("npm run bundle:cli")
+    conf = json.loads((ROOT / "desktop/src-tauri/tauri.conf.json").read_text())
+    assert conf["bundle"]["publisher"] == "Microsoft Corporation"
+    assert conf["bundle"]["homepage"] == "https://github.com/microsoft/FreeHand"
+
+
+def test_release_settings_and_publishing_never_overwrite(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("desktop_release", ROOT / ".github/scripts/desktop_release.py")
+    release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release)
+    release.settings("0.2.0", "stable", True)
+    release.settings("0.2.0-beta.1", "preview", False)
+    for bad in (("0.2.0", "stable", False), ("0.2.0-beta.1", "stable", True), ("0.2", "preview", True),
+                ("0.2.0", "nightly", True)):
+        with pytest.raises(ValueError):
+            release.settings(*bad)
+    commit = "a" * 40
+
+    def gh(existing, tag_commit=None):
+        calls = []
+
+        def run(args, **_):
+            calls.append(args)
+            out = "[]"
+            if "releases?per_page=100" in args[-1]:
+                out = json.dumps([[{"tag_name": existing}]])
+            elif "matching-refs" in args[-1] and tag_commit:
+                out = json.dumps([{"ref": "refs/tags/v0.2.0", "object": {"type": "commit", "sha": tag_commit}}])
+            return type("Result", (), {"stdout": out})()
+        return calls, run
+
+    out = tmp_path / "release"
+    out.mkdir()
+    (out / "Freehand_0.2.0_amd64.deb").write_text("deb")
+    calls, run = gh("v0.2.0")
+    with pytest.raises(ValueError, match="already exists"):
+        release.publish(out, "0.2.0", "preview", False, "me/repo", commit, run=run)
+    calls, run = gh("v0.1.0", tag_commit="b" * 40)
+    with pytest.raises(ValueError, match="another commit"):
+        release.publish(out, "0.2.0", "preview", False, "me/repo", commit, run=run)
+    calls, run = gh("v0.1.0", tag_commit=commit)
+    release.publish(out, "0.2.0", "preview", False, "me/repo", commit, run=run)
+    create = calls[-1]
+    assert create[:3] == ["gh", "release", "create"] and "--draft" in create and "--prerelease" in create
+    assert create[create.index("--target") + 1] == commit
+    assert "no in-place Mac updates" in create[create.index("--notes") + 1]

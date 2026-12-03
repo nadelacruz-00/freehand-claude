@@ -22,9 +22,10 @@ from freehand.terminals import Terminal
 
 
 class WorkbenchError(ValueError):
-    def __init__(self, message: str, status: int = 400) -> None:
+    def __init__(self, message: str, status: int = 400, *, code: str = "workbench") -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def require(condition: Any, message: str, status: int = 400) -> None:
@@ -180,7 +181,7 @@ def save_scripts(project: str, items: Any) -> list[dict]:
 ADVANCED = {"provider", "model", "api_base", "api_key_env", "auth", "reasoning_effort", "gateway",
             "request_extra", "bash_timeout_s", "retry_budget_s", "shell_environment_policy", "request_max_retries",
             "stream_max_retries", "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction",
-            "context_window", "max_output_tokens", "model_options"}
+            "context_window", "max_output_tokens", "model_options", "service_tier"}
 
 
 def validate_advanced(values: dict) -> None:
@@ -208,17 +209,20 @@ def validate_advanced(values: dict) -> None:
                     "Choose the environment variable containing the gateway key.")
         elif key == "provider":
             from freehand.runtime import providers
-            require(value in (providers.RESPONSES, providers.CHAT, providers.ANTHROPIC), "Unknown provider.")
+            require(value in providers.PROVIDERS, "Unknown provider.")
         elif key == "auth":
             require(value in ("auto", "chatgpt", "api_key", "none"), "Unknown authentication method.")
         elif key == "api_key_env":
             require(isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value),
                     "Choose the environment variable containing the API key.")
+        elif key == "service_tier":
+            require(isinstance(value, str) and 0 < len(value) <= 100 and not any(c.isspace() for c in value),
+                    "Service tier must be a nonempty name, or null to leave it unspecified.")
         elif key in ("context_window", "max_output_tokens"):
             require(type(value) is int and 1 <= value <= 100_000_000, f"Invalid {key} token limit.")
         elif key == "model_options":
             require(isinstance(value, dict) and len(value) <= 200, "Model options must be an object of model IDs.")
-            allowed = {"context_window", "max_output_tokens", "reasoning_effort", "request_extra"}
+            allowed = {"context_window", "max_output_tokens", "reasoning_effort", "request_extra", "service_tier"}
             for model, options in value.items():
                 require(isinstance(model, str) and 0 < len(model) <= 1000 and isinstance(options, dict)
                         and set(options) <= allowed, "Invalid model options.")
@@ -346,13 +350,17 @@ class Workbench:
                 rows.append(row)
             return {"items": rows,
               "note": "Local session estimates, not a provider bill or remaining subscription quota."}
+        if action == "model-metadata":
+            model = data.get("model", "")
+            require(isinstance(model, str) and len(model) <= 500, "Invalid model ID.")
+            return {"model": model, "metadata": session.model_metadata(model)}
         if action == "advanced":
             settings = session.read_settings()
             # Arbitrary request bodies may contain credentials. Only the routing/knob allowlist is returned.
             return {"values": {k: v for k, v in settings.items() if k in ADVANCED},
                     "defaults": {"models": session.DEFAULT_MODELS,
                                  "reasoning_effort": session.DEFAULT_CONFIG["reasoning_effort"]},
-                    "providers": ["openai-responses", "openai-chat", "anthropic"]}
+                    "providers": ["openai-responses", "openai-chat", "anthropic", "copilot"]}
         if action == "skills":
             root = auth.home() / "skills"
             rows = []

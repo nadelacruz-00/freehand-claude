@@ -260,7 +260,8 @@ def test_overview_changes_follow_a_running_turn_and_an_undo(tmp_path, isolated_h
         stop(httpd, srv)
 
 
-def test_settings_ask_before_removing_or_replacing_and_say_what_they_did(tmp_path, isolated_home, page):
+def test_settings_ask_before_removing_or_replacing_and_say_what_they_did(tmp_path, isolated_home, page, monkeypatch):
+    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
     srv = FakeResponses([])
     httpd, hub = serve(tmp_path, srv.url, page)
     pane = "document.querySelector('#dialog .pane')"

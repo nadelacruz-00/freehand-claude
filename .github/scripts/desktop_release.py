@@ -1,28 +1,43 @@
-"""Collect the desktop installers of one release job, and join every job's updater entries into latest.json.
+"""Collect the desktop installers of one release job, join every job into one verified release, and publish it.
 
-    desktop_release.py collect BUNDLE_DIR OUT_DIR LABEL UPDATER_KEY
-    desktop_release.py manifest DIR VERSION REPOSITORY
+    desktop_release.py settings VERSION CHANNEL MAC_SIGNED
+    desktop_release.py collect BUNDLE_DIR OUT_DIR LABEL UPDATER_KEY MAC_SIGNED
+    desktop_release.py merge ARTIFACTS_DIR OUT_DIR VERSION CHANNEL MAC_SIGNED REPOSITORY
+    desktop_release.py publish OUT_DIR VERSION CHANNEL MAC_SIGNED REPOSITORY COMMIT
 """
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
+import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-INSTALLERS = (".dmg", ".deb", ".AppImage", ".msi", "-setup.exe", ".app.tar.gz")
+INSTALLERS = (".dmg", ".deb", ".rpm", ".AppImage", ".msi", "-setup.exe", ".app.tar.gz")
+SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def settings(version: str, channel: str, mac_signed: bool) -> None:
+    """A stable release needs a stable version and Developer ID signed Mac builds; preview takes either."""
+    match = SEMVER.match(version)
+    if not match or channel not in ("preview", "stable"):
+        raise ValueError("Invalid release settings")
+    if channel == "stable" and (not mac_signed or match.group(4)):
+        raise ValueError("Stable releases require signed macOS builds and a stable version")
 
 
 def kind(name: str) -> str | None:
-    for suffix, installer in ((".app.tar.gz", "app"), (".AppImage", "appimage"), (".deb", "deb"),
-                              ("-setup.exe", "nsis"), (".msi", "msi"), (".dmg", None)):
+    for suffix, installer in ((".app.tar.gz", "app"), (".AppImage", "appimage"), (".deb", "deb"), (".rpm", "rpm"),
+                              ("-setup.exe", "nsis"), (".msi", "msi")):
         if name.endswith(suffix):
             return installer
     return None
 
 
-def collect(bundle: Path, out: Path, label: str, key: str) -> dict:
+def collect(bundle: Path, out: Path, label: str, key: str, mac_signed: bool = True) -> dict:
     """Copies installers (and their update signatures) to *out*; returns this job's updater entries."""
     out.mkdir(parents=True, exist_ok=True)
     entries: dict[str, dict[str, str]] = {}
@@ -32,7 +47,8 @@ def collect(bundle: Path, out: Path, label: str, key: str) -> dict:
         shutil.copy2(file, out / name)
         signature = file.with_name(file.name + ".sig")
         installer = kind(file.name)
-        if installer and signature.is_file():
+        # an unsigned Mac preview cannot replace itself in place: it gets the DMG, not an update entry
+        if installer and signature.is_file() and (mac_signed or not key.startswith("darwin")):
             shutil.copy2(signature, out / (name + ".sig"))
             entry = {"file": name, "signature": signature.read_text().strip()}
             entries[f"{key}-{installer}"] = entry
@@ -42,7 +58,7 @@ def collect(bundle: Path, out: Path, label: str, key: str) -> dict:
     return entries
 
 
-def manifest(folder: Path, version: str, repository: str) -> dict:
+def manifest(folder: Path, version: str, repository: str, channel: str = "preview") -> dict:
     platforms = {}
     for part in sorted(folder.rglob("*.updater.json")):
         for key, entry in json.loads(part.read_text()).items():
@@ -50,19 +66,91 @@ def manifest(folder: Path, version: str, repository: str) -> dict:
                               "url": f"https://github.com/{repository}/releases/download/v{version}/{entry['file']}"}
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     return {"version": version, "notes": f"Freehand {version}", "pub_date": now.isoformat().replace("+00:00", "Z"),
-            "platforms": platforms}
+            "freehand_update_channel": channel, "platforms": platforms}
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def merge(artifacts: Path, out: Path, version: str, channel: str, mac_signed: bool, repository: str) -> None:
+    """Joins every job's files into *out*: installers, update signatures, latest.json and SHA256SUMS-desktop.txt."""
+    settings(version, channel, mac_signed)
+    if out.exists():
+        raise ValueError("Output directory must not already exist")
+    out.mkdir(parents=True)
+    for file in sorted(p for p in artifacts.rglob("*") if p.is_file()):
+        if (out / file.name).exists():
+            raise ValueError(f"Duplicate release asset: {file.name}")
+        if not file.name.endswith(".updater.json") and version not in file.name and not file.name.endswith(
+                (".app.tar.gz", ".app.tar.gz.sig")):
+            raise ValueError(f"Asset of another version: {file.name}")
+        shutil.copy2(file, out / file.name)
+    feed = manifest(out, version, repository, channel)
+    for part in out.glob("*.updater.json"):
+        part.unlink()
+    if feed["platforms"]:                               # a feed with no platform would fail every update check
+        (out / "latest.json").write_text(json.dumps(feed, indent=2) + "\n")
+    sums = [f"{sha256(path)}  {path.name}" for path in sorted(out.iterdir())]
+    (out / "SHA256SUMS-desktop.txt").write_text("\n".join(sums) + "\n")
+
+
+def publish(out: Path, version: str, channel: str, mac_signed: bool, repository: str, commit: str,
+            run=subprocess.run) -> None:
+    """Creates one draft release; never overwrites a release or moves a tag that points elsewhere."""
+    settings(version, channel, mac_signed)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("A full release commit is required")
+
+    def gh(*args: str) -> str:
+        return run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+    tag = f"v{version}"
+    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repository}/releases?per_page=100"))
+    if any(release.get("tag_name") == tag for page in pages for release in page):
+        raise ValueError("Release already exists; nothing overwritten")
+    refs = json.loads(gh("api", f"repos/{repository}/git/matching-refs/tags/{tag}"))
+    ref = next((r for r in refs if r.get("ref") == f"refs/tags/{tag}"), None)
+    if ref:
+        target = ref["object"]
+        for _ in range(5):
+            if target["type"] != "tag":
+                break
+            target = json.loads(gh("api", f"repos/{repository}/git/tags/{target['sha']}"))["object"]
+        if target["type"] != "commit" or target["sha"] != commit:
+            raise ValueError("Existing tag points to another commit")
+    notes = [f"Desktop {channel} build. Verify installation and upgrades on each target before publishing."]
+    if not mac_signed:
+        notes.append("macOS previews are ad-hoc signed, not notarized. Install manually; no in-place Mac updates.")
+    notes.append("The Windows build is a preview: the Freehand CLI does not support native Windows yet.")
+    notes.append("Users of the Electron builds (0.1.0/0.1.1) must install this release manually once.")
+    files = [str(path) for path in sorted(out.iterdir())]
+    gh("release", "create", tag, *files, "--repo", repository, "--draft", "--target", commit,
+       "--title", f"Freehand {version}", "--notes", "\n\n".join(notes),
+       *(["--prerelease"] if channel == "preview" else []))
 
 
 def main(argv: list[str]) -> int:
-    if argv[:1] == ["collect"] and len(argv) == 5:
-        collect(Path(argv[1]), Path(argv[2]), argv[3], argv[4])
-    elif argv[:1] == ["manifest"] and len(argv) == 4:
-        data = manifest(Path(argv[1]), argv[2], argv[3])
-        if data["platforms"]:                           # a feed with no platform would fail every update check
-            (Path(argv[1]) / "latest.json").write_text(json.dumps(data, indent=2) + "\n")
-    else:
-        print(__doc__, file=sys.stderr)
-        return 2
+    signed = {"true": True, "false": False}
+    try:
+        if argv[:1] == ["settings"] and len(argv) == 4 and argv[3] in signed:
+            settings(argv[1], argv[2], signed[argv[3]])
+        elif argv[:1] == ["collect"] and len(argv) == 6 and argv[5] in signed:
+            collect(Path(argv[1]), Path(argv[2]), argv[3], argv[4], signed[argv[5]])
+        elif argv[:1] == ["merge"] and len(argv) == 7 and argv[5] in signed:
+            merge(Path(argv[1]), Path(argv[2]), argv[3], argv[4], signed[argv[5]], argv[6])
+        elif argv[:1] == ["publish"] and len(argv) == 7 and argv[4] in signed:
+            publish(Path(argv[1]), argv[2], argv[3], signed[argv[4]], argv[5], argv[6])
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     return 0
 
 

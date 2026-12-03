@@ -224,7 +224,7 @@ class Store:
                 if fcntl:
                     fcntl.flock(f, fcntl.LOCK_UN)
 
-    def access_token(self, force_refresh: bool = False) -> str:
+    def access_token(self, force_refresh: bool = False, timeout: float = 60) -> str:
         """A valid access token for the active account, refreshing it when it is near expiry (or when forced)."""
         acct = self.active()
         if not acct or not acct.get("refresh_token"):
@@ -243,7 +243,8 @@ class Store:
             try:
                 token = post_form(f"{auth_base()}/api/accounts/oauth/token", {
                     "grant_type": "refresh_token", "client_id": acct["client_id"],
-                    "refresh_token": acct["refresh_token"], "resource": RESOURCE})   # no scope: keep the grant
+                    "refresh_token": acct["refresh_token"], "resource": RESOURCE},
+                    timeout=timeout)                # no scope: keep the grant
             except urllib.error.HTTPError as exc:
                 code = error_code(exc.read().decode("utf-8", "replace"))
                 if code in TERMINAL_REFRESH_ERRORS:
@@ -532,10 +533,10 @@ def logout(store: Store) -> bool:
     return revoked
 
 
-def list_models(token: str, api_base: str = RESOURCE) -> list[dict[str, Any]]:
+def list_models(token: str, api_base: str = RESOURCE, timeout: float = 5) -> list[dict[str, Any]]:
     """Models this credential may use, in the server's order. Plan sign-in returns {"models": [...]} with slug,
     display_name and visibility (show only "list"); an API key returns the standard {"data": [{"id": ...}]}."""
-    data = get_json(f"{api_base.rstrip('/')}/models", token)
+    data = get_json(f"{api_base.rstrip('/')}/models", token, timeout=timeout)
     if isinstance(data.get("models"), list):
         return [{"slug": m.get("slug"), "name": m.get("display_name") or m.get("slug")}
                 for m in data["models"] if m.get("visibility", "list") == "list" and m.get("slug")]

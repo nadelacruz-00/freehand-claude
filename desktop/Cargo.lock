@@ -1131,6 +1131,8 @@ version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "freehand-desktop-core",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -1145,6 +1147,7 @@ dependencies = [
 name = "freehand-desktop-core"
 version = "0.1.1"
 dependencies = [
+ "semver",
  "serde_json",
  "url",
 ]

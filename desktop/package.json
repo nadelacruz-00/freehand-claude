@@ -14,12 +14,15 @@
     "dist": "npm run bundle:cli && tauri build --config src-tauri/tauri.bundle.json",
     "bundle:cli": "sh scripts/bundle-cli.sh",
     "icons": "tauri icon build/icon.png -o src-tauri/icons && tauri icon build/icon-mac.png -o .icons-mac && node scripts/keep-icons.js",
-    "test:build-deps": "node ../tests/desktop_build_dependencies.js"
+    "test:build-deps": "node ../tests/desktop_build_dependencies.js",
+    "test:updates": "cargo test --locked -p freehand-desktop-core updates"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.10.0"
   },
   "engines": {
     "node": ">=22.12.0"
-  }
+  },
+  "freehandUpdateChannel": "preview",
+  "freehandMacSigned": false
 }

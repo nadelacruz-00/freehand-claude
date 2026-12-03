@@ -21,22 +21,6 @@
 > 🧭 **Freehand is part of the AgentOpt series**, which covers each part of an agent system: [SkillLens](https://microsoft.github.io/SkillLens/) · [SkillOpt](https://microsoft.github.io/SkillOpt/) · [Resource2Skill](https://microsoft.github.io/Resource2Skill/) · [EnvOpt](https://microsoft.github.io/EnvOpt/) · [EvalOpt](https://microsoft.github.io/EvalOpt/) · **Freehand**. See the [AgentOpt series page](https://microsoft.github.io/SkillOpt/agentopt/).
 <!-- agentopt-series-line:end -->
 
-<p align="center">
-  <a href="https://huggingface.co/papers/2612.02442">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-daily-1-dark.svg">
-      <img src="docs/assets/hf-daily-1-light.svg" alt="Hugging Face Daily Papers: #1 Paper of the Day" width="212" height="64">
-    </picture>
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://huggingface.co/papers/trending">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hf-trending-2-dark.svg">
-      <img src="docs/assets/hf-trending-2-light.svg" alt="Hugging Face: #2 Trending Paper" width="205" height="64">
-    </picture>
-  </a>
-</p>
-
 **An agent harness that leaves the decisions to the model.**
 
 Freehand gives a frontier model a runtime description of about 200 words, one `bash` tool, and control over its own
@@ -59,7 +43,6 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 
 ## News
 
-- **[2026.12]** 🏆 **Freehand** ranked **#1 Paper of the Day** and **#2 Trending Paper** on [Hugging Face Daily Papers](https://huggingface.co/papers/2612.02442)!
 - **[2026.12]** 📄 Released the [Freehand paper](https://arxiv.org/abs/2612.02442) and open-sourced `freehand-ai` on [PyPI](https://pypi.org/project/freehand-ai/).
 
 ## Install
@@ -112,9 +95,10 @@ Every command, key, slash command and setting is in [docs/usage.md](docs/usage.m
 The desktop app is optional. It puts files, changes, Git and a terminal next to the conversation, and shares its
 sessions and settings with the terminal, so a session started in one continues in the other.
 
-Unsigned preview installers (macOS Apple Silicon `.dmg`/`.zip` and Linux `.AppImage`) are available on
-[GitHub Releases](https://github.com/microsoft/FreeHand/releases). Because signed and notarized macOS builds are not
-published yet, drag **Freehand.app** into **Applications** and clear the quarantine attribute once before opening:
+Unsigned preview installers (macOS `.dmg`, Linux `.AppImage`, `.deb` and `.rpm`, and a Windows x64 preview) are
+available on [GitHub Releases](https://github.com/microsoft/FreeHand/releases). Because signed and notarized macOS
+builds are not published yet, drag **Freehand.app** into **Applications** and clear the quarantine attribute once
+before opening:
 
 ```bash
 xattr -cr /Applications/Freehand.app
@@ -152,6 +136,10 @@ For weaker models these presets are a crutch; for frontier models they become a 
 | What tools to use (execution) | dozens of pre-designed tools | one `bash` tool, from which the model builds what the task needs |
 | How long a command runs (execution) | fixed timeouts and poll intervals | the model sets each command's timeout and can run jobs detached |
 | What stays in context (memory) | automatic compaction at a fixed threshold | the model manages its own context at runtime |
+
+Automatic compaction is still available as an option and is off by default. If you prefer it, turn it on in
+**Settings → Context** or in `config.json`; see [docs/config.md](docs/config.md#optional-context-compaction).
+Its implementation is adapted from [pi](https://github.com/badlogic/pi-mono).
 
 Before the task begins the model sees about 0.35K tokens and one tool. After every turn it also sees its own meter:
 context size, tokens (with the cached share), cost and elapsed time.
@@ -196,6 +184,7 @@ run the benchmarks with Freehand.
 |---|---|
 | OpenAI (default) | `freehand login`, with a ChatGPT Plus or Pro plan, or `freehand login openai` with an API key |
 | Anthropic | `freehand login anthropic`, then `freehand --provider anthropic` |
+| GitHub Copilot (experimental) | [Install the optional SDK](docs/copilot.md), then `freehand login copilot` |
 | Any OpenAI-compatible Chat Completions API | `freehand --provider openai-chat --api-base <url> --api-key-env <VAR>` |
 | A gateway such as LiteLLM, for GPT, Claude and Gemini behind one key | [docs/gateway.md](docs/gateway.md) |
 
