@@ -64,6 +64,17 @@ jobs:
           npx tauri build --config src-tauri/tauri.bundle.json --config "$extra" --bundles '${{ matrix.bundles }}'
           python ../.github/scripts/desktop_release.py collect target/release/bundle release \
             '${{ matrix.label }}' '${{ matrix.updater }}' false
+      - name: Smoke test the built app with its bundled CLI
+        working-directory: desktop
+        run: |
+          export FREEHAND_DESKTOP_SMOKE=1 FREEHAND_HOME="$RUNNER_TEMP/freehand-home"
+          app=target/release/freehand-desktop
+          case '${{ runner.os }}' in
+            Linux) sudo apt-get install -y --no-install-recommends xvfb > /dev/null
+                   timeout 180 xvfb-run -a "$app" ;;
+            Windows) timeout 180 "$app.exe" ;;
+            macOS) gtimeout 180 "$app" 2>/dev/null || timeout 180 "$app" ;;
+          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Freehand-test-${{ matrix.label }}
