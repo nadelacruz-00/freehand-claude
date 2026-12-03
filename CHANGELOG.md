@@ -6,6 +6,14 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Claude Pro/Max subscription sign-in: `freehand login claude` runs Claude Code's OAuth flow, `--default` makes the
+  Anthropic provider the one new sessions use, and `freehand status` reports the credential. The Anthropic provider
+  presents Claude Code's request identity for subscription tokens.
+
+### Fixed
+- The Linux deb installs the Freehand icon at every hicolor size and links the running window to its launcher entry.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

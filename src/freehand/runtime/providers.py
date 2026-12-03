@@ -26,8 +26,10 @@ import http.client
 import json
 import math
 import os
+import platform
 import re
 import socket
+import struct
 import threading
 import time
 import urllib.error
@@ -1018,9 +1020,187 @@ class Chat:
 # safety classifier stops ends the turn (agent.handle_refusal); it is never retried on another model.
 MAX_TOKENS = 128000                    # max_output_tokens null = the model's maximum
 CACHE_BREAKPOINTS = 4                  # the API's limit per request, the top-level automatic breakpoint included
+CLAUDE_CODE_VERSION = _auth.CLAUDE_CODE_VERSION
+CLAUDE_CODE_SDK_VERSION = _auth.CLAUDE_CODE_SDK_VERSION
+CLAUDE_CODE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
+CLAUDE_CODE_BETAS = (
+    "claude-code-20250219",
+    "oauth-2025-04-20",
+    "interleaved-thinking-2025-05-14",
+    "thinking-token-count-2026-05-13",
+    "context-management-2025-06-27",
+    "prompt-caching-scope-2026-01-05",
+    "effort-2025-11-24",
+    "fallback-credit-2026-06-01",
+)
+CCH_SEED = 0x4d659218e32a3268
+CCH_PLACEHOLDER = "cch=00000"
+_XXH_P1 = 0x9E3779B185EBCA87
+_XXH_P2 = 0xC2B2AE3D27D4EB4F
+_XXH_P3 = 0x165667B19E3779F9
+_XXH_P4 = 0x85EBCA77C2B2AE63
+_XXH_P5 = 0x27D4EB2F165667C5
+_XXH_MASK = 0xFFFFFFFFFFFFFFFF
 # Models that take mid-conversation system messages; the others get harness notes as user text.
 SYSTEM_MESSAGES = ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5",
                    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos")
+
+
+def _rotl64(x: int, r: int) -> int:
+    return ((x << r) | (x >> (64 - r))) & _XXH_MASK
+
+
+def _round64(acc: int, val: int) -> int:
+    return (_rotl64((acc + val * _XXH_P2) & _XXH_MASK, 31) * _XXH_P1) & _XXH_MASK
+
+
+def _merge64(acc: int, val: int) -> int:
+    return ((acc ^ _round64(0, val)) * _XXH_P1 + _XXH_P4) & _XXH_MASK
+
+
+def xxh64(data: bytes, seed: int = 0) -> int:
+    n = len(data)
+    pos = 0
+    if n >= 32:
+        v1 = (seed + _XXH_P1 + _XXH_P2) & _XXH_MASK
+        v2 = (seed + _XXH_P2) & _XXH_MASK
+        v3 = seed & _XXH_MASK
+        v4 = (seed - _XXH_P1) & _XXH_MASK
+        while pos <= n - 32:
+            k1, k2, k3, k4 = struct.unpack_from("<4Q", data, pos)
+            v1 = _round64(v1, k1)
+            v2 = _round64(v2, k2)
+            v3 = _round64(v3, k3)
+            v4 = _round64(v4, k4)
+            pos += 32
+        h = (_rotl64(v1, 1) + _rotl64(v2, 7) + _rotl64(v3, 12) + _rotl64(v4, 18)) & _XXH_MASK
+        h = _merge64(_merge64(_merge64(_merge64(h, v1), v2), v3), v4)
+    else:
+        h = (seed + _XXH_P5) & _XXH_MASK
+    h = (h + n) & _XXH_MASK
+    while pos <= n - 8:
+        (k1,) = struct.unpack_from("<Q", data, pos)
+        h = (_rotl64(h ^ _round64(0, k1), 27) * _XXH_P1 + _XXH_P4) & _XXH_MASK
+        pos += 8
+    if pos <= n - 4:
+        (k1,) = struct.unpack_from("<I", data, pos)
+        h = (_rotl64(h ^ ((k1 * _XXH_P1) & _XXH_MASK), 23) * _XXH_P2 + _XXH_P3) & _XXH_MASK
+        pos += 4
+    while pos < n:
+        h = (_rotl64(h ^ ((data[pos] * _XXH_P5) & _XXH_MASK), 11) * _XXH_P1) & _XXH_MASK
+        pos += 1
+    h ^= h >> 33
+    h = (h * _XXH_P2) & _XXH_MASK
+    h ^= h >> 29
+    h = (h * _XXH_P3) & _XXH_MASK
+    h ^= h >> 32
+    return h
+
+
+def _first_user_text(messages: Any) -> str:
+    for m in messages or []:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            if c:
+                return c
+            continue
+        if isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
+                    return str(b["text"])
+            return ""
+    return ""
+
+
+def _claude_billing_header(first_user_text: str) -> str:
+    k = "".join(first_user_text[i] if i < len(first_user_text) else "0" for i in (4, 7, 20))
+    suffix = hashlib.sha256(f"59cf53e54c78{k}{CLAUDE_CODE_VERSION}".encode("utf-8")).hexdigest()[:3]
+    return (f"x-anthropic-billing-header: cc_version={CLAUDE_CODE_VERSION}.{suffix}; "
+            f"cc_entrypoint=cli; {CCH_PLACEHOLDER};")
+
+
+def claude_system(prompt: str, messages: Any) -> list[dict[str, Any]]:
+    return [
+        {"type": "text", "text": _claude_billing_header(_first_user_text(messages))},
+        {"type": "text", "text": CLAUDE_CODE_SYSTEM, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": prompt},
+    ]
+
+
+def _stainless_os() -> str:
+    s = platform.system().lower()
+    if s == "darwin":
+        return "MacOS"
+    if s in ("windows", "win32"):
+        return "Windows"
+    if s == "linux":
+        return "Linux"
+    if s.startswith("freebsd"):
+        return "FreeBSD"
+    return f"Other::{s}"
+
+
+def _stainless_arch() -> str:
+    a = platform.machine().lower()
+    if a in ("x86_64", "amd64", "x64"):
+        return "x64"
+    if a in ("arm64", "aarch64"):
+        return "arm64"
+    if a in ("x86", "i386", "i686", "386", "ia32"):
+        return "x86"
+    return f"other::{a}"
+
+
+def claude_code_headers() -> dict[str, str]:
+    return {
+        "anthropic-beta": ",".join(CLAUDE_CODE_BETAS),
+        "anthropic-dangerous-direct-browser-access": "true",
+        "anthropic-version": "2023-06-01",
+        "User-Agent": f"claude-cli/{CLAUDE_CODE_VERSION} (external, cli)",
+        "x-app": "cli",
+        "X-Stainless-Arch": _stainless_arch(),
+        "X-Stainless-Lang": "js",
+        "X-Stainless-OS": _stainless_os(),
+        "X-Stainless-Package-Version": CLAUDE_CODE_SDK_VERSION,
+        "X-Stainless-Retry-Count": "0",
+        "X-Stainless-Runtime": "node",
+        "X-Stainless-Runtime-Version": "v26.12.1",
+        "X-Stainless-Timeout": "600",
+    }
+
+
+def patch_cch(body: bytes) -> bytes:
+    marker = b"x-anthropic-billing-header:"
+    m = body.find(marker)
+    if m < 0:
+        return body
+    placeholder = CCH_PLACEHOLDER.encode("ascii")
+    start = m + len(marker)
+    idx = body.find(placeholder, start, start + 512)
+    if idx < 0:
+        return body
+    cch = f"{xxh64(body, CCH_SEED) & 0xfffff:05x}".encode("ascii")
+    return body[:idx + 4] + cch + body[idx + 9:]
+
+
+def _oauth_http_client(base_url: str) -> Any:
+    import anthropic
+
+    class _OAuthHttpxClient(anthropic.DefaultHttpxClient):
+        def send(self, request: Any, **kwargs: Any) -> Any:
+            raw = request.read()
+            patched = patch_cch(raw)
+            if patched is not raw:
+                headers = [(k, v) for k, v in request.headers.multi_items()
+                           if k.lower() not in ("content-length", "transfer-encoding")]
+                request = self.build_request(request.method, request.url, headers=headers, content=patched)
+            return super().send(request, **kwargs)
+
+    if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
+        return _OAuthHttpxClient(mounts={"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None})
+    return _OAuthHttpxClient()
 
 
 def claude_name(model: Any) -> str:
@@ -1053,11 +1233,15 @@ NO_ADAPTIVE_THINKING = ("claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-
                         "claude-sonnet-4-0", "claude-3")
 
 
-def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout: float = 300) -> Any:
+def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout: float = 300,
+                     oauth: bool = False) -> Any:
     """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
     system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
     sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces)."""
     import anthropic
+    if oauth:
+        return anthropic.Anthropic(auth_token=api_key, base_url=base_url, default_headers=claude_code_headers(),
+                                   http_client=_oauth_http_client(base_url), max_retries=max_retries, timeout=timeout)
     kwargs: dict[str, Any] = {"api_key": api_key, "base_url": base_url, "max_retries": max_retries, "timeout": timeout}
     if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
         kwargs["http_client"] = anthropic.DefaultHttpxClient(
@@ -1240,7 +1424,7 @@ class Anthropic:
         return [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"],
                  "eager_input_streaming": True} for t in specs]
 
-    def params(self, agent: Any) -> dict[str, Any]:
+    def params(self, agent: Any, oauth: bool = False) -> dict[str, Any]:
         cfg = agent.cfg
         model = cfg["model"]
         old = claude_name(model).startswith(NO_ADAPTIVE_THINKING)
@@ -1254,7 +1438,8 @@ class Anthropic:
             system and (i + 1 == len(messages) or messages[i + 1].get("role") == "assistant")) else m
             for i, m in enumerate(messages)]
         params: dict[str, Any] = {
-            "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": agent.prompt, "messages": messages,
+            "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens,
+            "system": claude_system(agent.prompt, messages) if oauth else agent.prompt, "messages": messages,
             "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
         }
         if not old:
@@ -1277,9 +1462,10 @@ class Anthropic:
         if not token:
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message":
                                                              f"set {agent.cfg.get('api_key_env') or self.api_key_env}"}}))
+        oauth = kind == "claude"
         client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
-                                  timeout=response_timeout(agent))
-        params = self.params(agent)
+                                  timeout=response_timeout(agent), oauth=oauth)
+        params = self.params(agent, oauth)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params

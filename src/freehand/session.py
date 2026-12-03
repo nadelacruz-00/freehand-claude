@@ -287,8 +287,11 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
     if mode in ("auto", "api_key") and providers.api_key(env):
         return None
     if name == providers.ANTHROPIC:
-        return (f"No Anthropic API key. Save one with `freehand login anthropic`, or set {env}.\n"
-                "(Claude subscriptions cannot be used; Claude models need an API key.)")
+        if mode in ("auto", "claude") and auth.Store().has_claude_login() and (
+                mode == "claude" or not providers.api_key(env)):
+            return None                     # a Claude Pro/Max sign-in signs the request instead of a key
+        return (f"No Anthropic credential. Save an API key with `freehand login anthropic`, or set {env}; "
+                "or sign in with your Claude Pro/Max subscription: `freehand login claude`.")
     if mode == "chatgpt":
         return "Not signed in with ChatGPT. Run `freehand login`."
     return ("Not signed in. One of these sets Freehand up:\n"
@@ -305,10 +308,11 @@ def models_cache() -> dict[str, Any]:
         return {}
 
 
-def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES) -> list[dict[str, Any]]:
+def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES,
+                   oauth: bool = False) -> list[dict[str, Any]]:
     """Fetch the model list with its metadata (context windows) and cache it in $FREEHAND_HOME/models.json."""
     if provider == providers.ANTHROPIC:
-        client = providers.anthropic_client(token, api_base, max_retries=1)
+        client = providers.anthropic_client(token, api_base, max_retries=1, oauth=oauth)
         models = [{"slug": m.id, "display_name": m.display_name, "context_window": m.max_input_tokens,
                    "visibility": "list"} for m in client.models.list()]
     else:

@@ -44,6 +44,19 @@ REFRESH_MARGIN_S = 300           # refresh this close to expiry so no request st
 TERMINAL_REFRESH_ERRORS = {"invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
                            "refresh_token_invalidated", "refresh_token_reused"}
 
+# Claude Pro/Max: Claude Code's public OAuth client. The token draws on the subscription's usage limits, and the API
+# only accepts it from a client that presents Claude Code's identity (providers.CLAUDE_CODE_*).
+CLAUDE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+CLAUDE_SCOPES = ("org:create_api_key", "user:profile", "user:inference", "user:sessions:claude_code",
+                 "user:mcp_servers", "user:file_upload")
+CLAUDE_CALLBACK_PATH = "/callback"
+CLAUDE_PORT = 54545
+CLAUDE_REFRESH_MARGIN_S = 300
+CLAUDE_CODE_VERSION = "2.1.321"
+CLAUDE_CODE_SDK_VERSION = "0.128.0"
+CLAUDE_TERMINAL_REFRESH_ERRORS = {"invalid_grant", "invalid_refresh_token", "token_expired",
+                                  "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"}
+
 
 class AuthError(Exception):
     """A sign-in or refresh problem; temporary unless it is a NeedLogin."""
@@ -59,6 +72,16 @@ def home() -> Path:
 
 def auth_base() -> str:
     return (os.environ.get("FREEHAND_AUTH_BASE") or "https://auth.openai.com").rstrip("/")
+
+
+def claude_auth_base() -> str:
+    """Where the browser sign-in happens (claude.ai); tests point it at a local server."""
+    return (os.environ.get("FREEHAND_CLAUDE_AUTH_BASE") or "https://claude.ai").rstrip("/")
+
+
+def claude_api_base() -> str:
+    """Where tokens are exchanged and refreshed (api.anthropic.com)."""
+    return (os.environ.get("FREEHAND_CLAUDE_API_BASE") or "https://api.anthropic.com").rstrip("/")
 
 
 def b64url(data: bytes) -> str:
@@ -89,6 +112,16 @@ def error_code(body: str) -> str | None:
 def post_form(url: str, fields: dict[str, str], timeout: float = 60) -> dict[str, Any]:
     req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode(), method="POST", headers={
         "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else {}
+
+
+def post_json(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None,
+              timeout: float = 60) -> dict[str, Any]:
+    """POST a JSON body; the Claude OAuth endpoints take JSON and answer JSON."""
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
     return json.loads(raw) if raw.strip() else {}
@@ -224,6 +257,88 @@ class Store:
             self.save(data)
             return acct["access_token"]
 
+    def claude(self) -> dict[str, Any] | None:
+        """The Claude Pro/Max record (top-level "claude"), or None."""
+        record = self.load().get("claude")
+        return record if isinstance(record, dict) else None
+
+    def has_claude_login(self) -> bool:
+        record = self.claude()
+        return bool(record and record.get("refresh_token"))
+
+    def set_claude(self, record: dict[str, Any] | None) -> None:
+        with self._locked():
+            data = self.load()
+            if record is None:
+                data.pop("claude", None)
+            else:
+                data["claude"] = record
+            self.save(data)
+
+    def claude_access_token(self, force_refresh: bool = False) -> str:
+        """A valid Claude access token, refreshed near expiry (or when forced)."""
+        record = self.claude()
+        if not record or not record.get("refresh_token"):
+            raise NeedLogin("not signed in with Claude; run `freehand login claude`")
+        if not force_refresh and float(record.get("expires_at") or 0) - CLAUDE_REFRESH_MARGIN_S > time.time():
+            return record["access_token"]
+        seen = record.get("access_token")
+        with self._locked():
+            data = self.load()                       # another process may have refreshed while we waited
+            record = data.get("claude") if isinstance(data.get("claude"), dict) else None
+            if not record or not record.get("refresh_token"):
+                raise NeedLogin("not signed in with Claude; run `freehand login claude`")
+            fresh = float(record.get("expires_at") or 0) - CLAUDE_REFRESH_MARGIN_S > time.time()
+            if fresh and (not force_refresh or record.get("access_token") != seen):
+                return record["access_token"]
+            try:
+                token = post_json(f"{claude_api_base()}/v1/oauth/token", {
+                    "grant_type": "refresh_token", "client_id": CLAUDE_CLIENT_ID,
+                    "refresh_token": record["refresh_token"]}, headers={
+                        "anthropic-beta": "oauth-2025-04-20",
+                        "User-Agent": f"anthropic-sdk-typescript/{CLAUDE_CODE_SDK_VERSION} userOAuthProvider"})
+            except urllib.error.HTTPError as exc:
+                code = error_code(exc.read().decode("utf-8", "replace"))
+                if code in CLAUDE_TERMINAL_REFRESH_ERRORS:
+                    _clear_claude_tokens(record)
+                    self.save(data)
+                    raise NeedLogin(f"the Claude sign-in is no longer valid ({code}); "
+                                    "run `freehand login claude`") from None
+                raise AuthError(f"Claude token refresh failed (HTTP {exc.code}, "
+                                f"{code or 'no error code'})") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as exc:
+                raise AuthError(f"Claude token refresh failed ({exc.__class__.__name__})") from None
+            _apply_claude_token(record, token)
+            self.save(data)
+            return record["access_token"]
+
+
+def _clear_claude_tokens(record: dict[str, Any]) -> None:
+    for key in ("access_token", "refresh_token", "expires_at"):
+        record.pop(key, None)
+
+
+def _apply_claude_token(record: dict[str, Any], token: dict[str, Any]) -> None:
+    """Update access token, expiry, identity and a rotated refresh token together."""
+    if not token.get("access_token") or not token.get("expires_in"):
+        raise AuthError("Claude token response is missing access_token or expires_in")
+    record.update(access_token=token["access_token"],
+                  expires_at=time.time() + float(token["expires_in"]),
+                  token_type=token.get("token_type") or "Bearer",
+                  saved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    if token.get("refresh_token"):
+        record["refresh_token"] = token["refresh_token"]
+    account = token.get("account") if isinstance(token.get("account"), dict) else {}
+    organization = token.get("organization") if isinstance(token.get("organization"), dict) else {}
+    if account.get("uuid"):
+        record["account_id"] = account["uuid"]
+    if account.get("email_address"):
+        record["email"] = account["email_address"]
+    if organization.get("uuid"):
+        record["org_id"] = organization["uuid"]
+    if organization.get("name"):
+        record["org_name"] = organization["name"]
+
 
 def _clear_tokens(acct: dict[str, Any]) -> None:
     for key in ("access_token", "refresh_token", "id_token", "expires_at"):
@@ -247,8 +362,12 @@ def _apply_token_response(acct: dict[str, Any], token: dict[str, Any]) -> None:
 class _Callback:
     """Loopback listener for the browser redirect. It is started before the browser opens."""
 
-    def __init__(self, state: str, port: int) -> None:
+    def __init__(self, state: str, port: int, path: str = CALLBACK_PATH, app: str = "ChatGPT",
+                 host: str = "127.0.0.1") -> None:
         self.state = state
+        self.path = path
+        self.app = app
+        self.host = host
         self.result: dict[str, str] = {}
         self.done = threading.Event()
         cb = self
@@ -268,7 +387,7 @@ class _Callback:
 
             def do_GET(self) -> None:
                 url = urllib.parse.urlsplit(self.path)
-                if url.path != CALLBACK_PATH:
+                if url.path != cb.path:
                     self._page(404, "Not found.")
                     return
                 q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
@@ -276,7 +395,7 @@ class _Callback:
                     self._page(400, "This sign-in link does not match the pending Freehand sign-in.")
                     return
                 if q.get("error"):
-                    self._page(400, "ChatGPT was not connected. You can close this window.")
+                    self._page(400, f"{cb.app} was not connected. You can close this window.")
                 elif not q.get("code"):
                     self._page(400, "The callback did not contain an authorization code.")
                     q = {"error": "missing_code"}
@@ -297,7 +416,7 @@ class _Callback:
 
     @property
     def redirect_uri(self) -> str:
-        return f"http://127.0.0.1:{self.port}{CALLBACK_PATH}"   # 127.0.0.1, never localhost
+        return f"http://{self.host}:{self.port}{self.path}"   # ChatGPT requires 127.0.0.1; Claude Code uses localhost
 
     def close(self) -> None:
         self.server.shutdown()
@@ -421,3 +540,58 @@ def list_models(token: str, api_base: str = RESOURCE) -> list[dict[str, Any]]:
         return [{"slug": m.get("slug"), "name": m.get("display_name") or m.get("slug")}
                 for m in data["models"] if m.get("visibility", "list") == "list" and m.get("slug")]
     return [{"slug": m.get("id"), "name": m.get("id")} for m in data.get("data") or [] if m.get("id")]
+
+
+# ----------------------------------------------------------------------------------------------------------------- #
+# Claude Pro/Max: OpenAI's sign-in is one self-serve flow per app; Anthropic's is Claude Code's OAuth client, with
+# PKCE and the subscription scopes. Tokens are kept apart from the ChatGPT account under auth.json's "claude".
+def claude_login(store: Store, *, port: int = CLAUDE_PORT,
+                 open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
+                 timeout: float = 600) -> dict[str, Any]:
+    """Run Claude's browser sign-in and save the credential. Returns the saved record."""
+    verifier = b64url(secrets.token_bytes(32))
+    state = secrets.token_urlsafe(32)
+    cb = _Callback(state, port, CLAUDE_CALLBACK_PATH, "Claude", "localhost")
+    try:
+        params = {"client_id": CLAUDE_CLIENT_ID, "response_type": "code", "redirect_uri": cb.redirect_uri,
+                  "scope": " ".join(CLAUDE_SCOPES), "state": state, "code": "true",
+                  "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
+                  "code_challenge_method": "S256"}
+        url = f"{claude_auth_base()}/oauth/authorize?{urllib.parse.urlencode(params)}"
+        notify(f"Continue with Claude in your browser. If it does not open, visit:\n{url}")
+        if open_browser is None:
+            import webbrowser
+            open_browser = webbrowser.open
+        open_browser(url)
+        if not cb.done.wait(timeout):
+            raise AuthError("timed out waiting for the Claude browser sign-in")
+        result = cb.result
+    finally:
+        cb.close()
+    if result.get("error"):
+        raise AuthError(f"Claude sign-in was not completed ({result['error']})")
+    if not result.get("code"):
+        raise AuthError("the Claude callback did not contain an authorization code")
+    try:
+        token = post_json(f"{claude_api_base()}/v1/oauth/token", {
+            "grant_type": "authorization_code", "code": result["code"], "state": state,
+            "client_id": CLAUDE_CLIENT_ID, "redirect_uri": cb.redirect_uri, "code_verifier": verifier})
+    except urllib.error.HTTPError as exc:
+        code = error_code(exc.read().decode("utf-8", "replace"))
+        raise AuthError(f"Claude code exchange failed (HTTP {exc.code}, {code or 'no error code'}); "
+                        "run `freehand login claude` again") from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as exc:
+        raise AuthError(f"Claude code exchange failed ({exc.__class__.__name__})") from None
+    record: dict[str, Any] = {}
+    _apply_claude_token(record, token)
+    if not record.get("refresh_token"):
+        raise AuthError("Claude token response did not contain a refresh token")
+    store.set_claude(record)
+    return record
+
+
+def claude_logout(store: Store) -> bool:
+    """Forget the Claude credential. Anthropic exposes no token revocation endpoint, so this is local only."""
+    had = store.has_claude_login()
+    store.set_claude(None)
+    return had

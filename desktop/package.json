@@ -45,7 +45,7 @@
       "entitlements": "build/entitlements.mac.plist"
     },
     "linux": {
-      "icon": "build/icon.png",
+      "icon": "build/icons",
       "category": "Development",
       "maintainer": "Microsoft Corporation",
       "target": [
@@ -81,5 +81,6 @@
   },
   "engines": {
     "node": ">=22.12.0"
-  }
+  },
+  "desktopName": "freehand-desktop.desktop"
 }

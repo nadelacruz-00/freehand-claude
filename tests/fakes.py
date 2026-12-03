@@ -228,3 +228,50 @@ def signed_in_store(home: Path, *, access="access-0", expires_in=3600.0, client_
               "scopes": ["chatgpt.tokens.use.direct"] if plan else []}
     (home / "auth.json").write_text(json.dumps({"active": "user-1", "accounts": {"user-1": record}}))
     return home / "auth.json"
+
+
+class FakeClaudeAuth:
+    """Claude Code's OAuth token endpoint as far as Freehand's Claude sign-in uses it: JSON code exchange and refresh.
+    Records every JSON body in forms and every request's headers (lowercased names) in headers."""
+
+    def __init__(self):
+        self.forms: list[dict] = []
+        self.headers: list[dict] = []
+        self.refresh_error = None             # e.g. "invalid_grant" to make refreshes fail terminally
+        self.issued = 0
+        srv = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                send_json(self, 404, {"error": "not found"})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                form = json.loads(body.decode() or "{}")
+                if self.path != "/v1/oauth/token":
+                    send_json(self, 404, {"error": "not found"})
+                    return
+                srv.forms.append(form)
+                srv.headers.append({k.lower(): v for k, v in self.headers.items()})
+                if form.get("grant_type") == "refresh_token" and srv.refresh_error:
+                    send_json(self, 400, {"type": "error",
+                                          "error": {"type": srv.refresh_error, "message": "refresh failed"}})
+                    return
+                srv.issued += 1
+                send_json(self, 200, {
+                    "access_token": f"access-{srv.issued}", "refresh_token": f"refresh-{srv.issued}",
+                    "expires_in": 3600, "token_type": "Bearer",
+                    "account": {"uuid": "acct-1", "email_address": "dev@example.com"},
+                    "organization": {"uuid": "org-1", "name": "Personal"}})
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": SERVER_POLL_INTERVAL},
+                         daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()

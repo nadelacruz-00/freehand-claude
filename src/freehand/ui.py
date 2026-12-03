@@ -2892,8 +2892,15 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
         return [m["slug"] for m in auth.list_models(token, cfg["api_base"])]
     key = None if cfg.get("auth") == "none" else providers.api_key(str(cfg.get("api_key_env") or ""))
     if provider == "anthropic":
+        official = (str(cfg.get("api_base") or providers.get(provider).api_base).rstrip("/")
+                    == providers.get(provider).api_base.rstrip("/"))
+        if not key and official and auth.Store().has_claude_login() and str(cfg.get("auth") or "auto") in (
+                "auto", "claude"):
+            token = auth.Store().claude_access_token()
+            return [m["slug"] for m in session.refresh_models(token, cfg["api_base"], provider, oauth=True)]
         if not key:
-            raise LookupError("No Anthropic API key: `freehand login anthropic` saves one "
+            raise LookupError("No Anthropic credential: `freehand login anthropic` saves an API key, or "
+                              "`freehand login claude` signs in with a subscription "
                               f"(or set ${cfg.get('api_key_env')}).")
         return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider)]
     can_list = key or provider == "openai-chat" or cfg.get("auth") == "none"

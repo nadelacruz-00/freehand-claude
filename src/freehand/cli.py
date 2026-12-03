@@ -151,16 +151,45 @@ def remote_sign_in(port: int = auth.DEFAULT_PORT) -> str | None:
     return None
 
 
+def login_claude(args: argparse.Namespace) -> int:
+    """Sign in with a Claude Pro/Max subscription: Claude Code's OAuth client, so no API key is involved."""
+    store = auth.Store()
+    hint = remote_sign_in(auth.CLAUDE_PORT)
+    if hint:
+        print(hint, file=sys.stderr)
+    port = args.port if args.port is not None else auth.CLAUDE_PORT
+    try:
+        acct = auth.claude_login(store, port=port,
+                                 open_browser=(lambda url: None) if args.no_browser or hint else None)
+    except auth.AuthError as exc:
+        print(f"Sign-in failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Signed in with Claude as {acct.get('email') or acct.get('account_id') or 'your account'}.")
+    print("Using your Claude Pro/Max plan · Manage usage: https://claude.ai/settings/usage")
+    others = store.has_login() or any(providers.api_key(v[2]) for v in KEY_SERVICES.values())
+    if args.default or not others:                       # the only credential there is: use it
+        from freehand import session
+        session.set_default_provider(providers.ANTHROPIC, {"model": "claude-opus-5-5", "auth": "claude"})
+        print("New sessions use Claude (claude-opus-5-5).")
+    else:
+        print("Use it with `freehand --provider anthropic --model claude-opus-5-5`, or make it the default: "
+              "`freehand login claude --default`.")
+    return 0
+
+
 def cmd_login(args: argparse.Namespace) -> int:
+    if args.service == "claude":
+        return login_claude(args)
     target = key_target(args)
     if target:
         return login_key(args, *target)
     store = auth.Store()
-    hint = remote_sign_in(args.port)
+    port = args.port if args.port is not None else auth.DEFAULT_PORT
+    hint = remote_sign_in(port)
     if hint:
         print(hint, file=sys.stderr)
     try:
-        acct, first = auth.login(store, new_account=args.new_account, port=args.port,
+        acct, first = auth.login(store, new_account=args.new_account, port=port,
                                  open_browser=(lambda url: None) if args.no_browser or hint else None)
     except auth.AuthError as exc:
         print(f"Sign-in failed: {exc}", file=sys.stderr)
@@ -183,6 +212,10 @@ def cmd_login(args: argparse.Namespace) -> int:
 
 def cmd_logout(args: argparse.Namespace) -> int:
     store = auth.Store()
+    if args.service == "claude":
+        print("Signed out of Claude (local credentials removed)." if auth.claude_logout(store)
+              else "Not signed in with Claude.")
+        return 0
     target = key_target(args)
     if target:
         print(f"Removed the saved {target[0]} API key." if store.set_api_key(target[2], None)
@@ -217,6 +250,14 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Access token: {'valid for %d min' % (left // 60) if left > 0 else 'expired'} (refreshed automatically)")
     else:
         print("Not signed in with ChatGPT (`freehand login`).")
+    claude = store.claude() or {}
+    claude_in = bool(claude.get("refresh_token"))
+    if claude_in:
+        print(f"Signed in with Claude as {claude.get('email') or claude.get('account_id') or 'your account'}")
+        left = float(claude.get("expires_at") or 0) - time.time()
+        print(f"Access token: {'valid for %d min' % (left // 60) if left > 0 else 'expired'} (refreshed automatically)")
+    else:
+        print("Not signed in with Claude (`freehand login claude`).")
     saved = store.api_keys()
     names = sorted({v[2] for v in KEY_SERVICES.values()} | set(saved))
     found = [(n, "environment" if os.environ.get(n) else "saved") for n in names if os.environ.get(n) or n in saved]
@@ -228,7 +269,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"Provider of new sessions: {settings.get('provider') or providers.RESPONSES}"
           + (" (through the gateway in config.json)" if session.gateway() else ""))
     print(f"Credentials: {store.path}")
-    return 0 if signed_in or found else 1
+    return 0 if signed_in or claude_in or found else 1
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -261,12 +302,16 @@ def cmd_models(args: argparse.Namespace) -> int:
             session.refresh_models(token, base)
         else:
             key = providers.api_key(env)
-            if not key and base.rstrip("/") == prov.api_base.rstrip("/"):
+            oauth = (name == providers.ANTHROPIC and not key and base.rstrip("/") == prov.api_base.rstrip("/")
+                     and auth.Store().has_claude_login())
+            if not key and not oauth and base.rstrip("/") == prov.api_base.rstrip("/"):
                 print(session.credentials_problem({"provider": name}) or f"Set {env}.", file=sys.stderr)
                 return 1
             if name == providers.ANTHROPIC:
+                if oauth:
+                    key = auth.Store().claude_access_token()
                 models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
-                          for m in session.refresh_models(key, base, name)]
+                          for m in session.refresh_models(key, base, name, oauth=oauth)]
             else:
                 models = auth.list_models(key, base)
     except Exception as exc:  # noqa: BLE001  (a sign-in problem, the network, a service without a model list)
@@ -338,10 +383,14 @@ def cmd_check(args: argparse.Namespace) -> int:
         base = str(cfg.get("api_base") or "")
         env = str(cfg.get("api_key_env") or "")
         key = providers.api_key(env)
+        oauth = (prov_name == providers.ANTHROPIC and not key
+                 and base.rstrip("/") == providers.get(prov_name).api_base.rstrip("/") and store.has_claude_login())
+        if oauth:
+            key = store.claude_access_token()
         print(f"Freehand {__version__} check: {prov_name} at {base}")
         slugs = []
         try:
-            listed = sess.refresh_models(key or "", base, prov_name)
+            listed = sess.refresh_models(key or "", base, prov_name, oauth=oauth)
             slugs = [str(m.get("slug")) for m in listed if m.get("slug")]
             report(bool(slugs), f"{len(slugs)} models listed (sample: {', '.join(slugs[:6]) or 'none'})")
         except Exception as exc:  # noqa: BLE001
@@ -351,6 +400,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             print("Pass --model MODEL (none configured and model list returned none).", file=sys.stderr)
             return 1
         run_cfg = {**cfg, "model": model, "reasoning_effort": args.effort, "max_turns": 6}
+        if oauth:
+            run_cfg["auth"] = "claude"
 
     print(f"  model for the run: {model} (reasoning effort {args.effort})")
     events: Counter[str] = Counter()
@@ -1021,19 +1072,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-base", help="API base URL, e.g. https://openrouter.ai/api/v1 for --provider openai-chat")
     parser.add_argument("--api-key-env", help="environment variable that holds the API key")
     sub = parser.add_subparsers(dest="command")
-    p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan), or save an API key: "
+    p = sub.add_parser("login", help="Continue with ChatGPT or Claude (your subscription plan), or save an API key: "
                                      "`login openai`, `login anthropic`")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", *KEY_SERVICES],
-                   help="chatgpt (the default) signs in through the browser; openai and anthropic ask for an API key")
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", *KEY_SERVICES],
+                   help="chatgpt (the default) signs in through the browser, as does claude (a Claude Pro/Max "
+                        "subscription); openai and anthropic ask for an API key")
     p.add_argument("--key-env", metavar="NAME", help="save a key under this variable's name instead, for a gateway "
                    'or another service that config.json names with "api_key_env"')
     p.add_argument("--default", action="store_true", help="make this the provider of new sessions")
     p.add_argument("--new-account", action="store_true", help="register another ChatGPT account")
-    p.add_argument("--port", type=int, default=auth.DEFAULT_PORT, help="local callback port (default 1455)")
+    p.add_argument("--port", type=int, default=None,
+                   help="local callback port (default 1455 for ChatGPT, 54545 for Claude)")
     p.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening a browser")
     p.set_defaults(func=cmd_login)
-    p = sub.add_parser("logout", help="revoke and remove the ChatGPT sign-in, or remove a saved API key")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", *KEY_SERVICES])
+    p = sub.add_parser("logout", help="sign out of ChatGPT or Claude, or remove a saved API key")
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", *KEY_SERVICES])
     p.add_argument("--key-env", metavar="NAME", help="remove the key saved under this variable's name")
     p.set_defaults(func=cmd_logout)
     sub.add_parser("status", help="show the sign-in and which API keys are there").set_defaults(func=cmd_status)

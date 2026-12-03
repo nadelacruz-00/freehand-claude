@@ -5,12 +5,13 @@ import base64
 import hashlib
 import json
 import stat
+import time
 import urllib.parse
 import urllib.request
 
 import pytest
 
-from fakes import FakeAuth, signed_in_store
+from fakes import FakeAuth, FakeClaudeAuth, signed_in_store
 from freehand.runtime import auth
 
 
@@ -165,3 +166,107 @@ def test_a_chatgpt_sign_in_is_never_sent_to_another_address_or_over_a_named_key(
     assert not agent_mod.plan_signs({**resp, "auth": "api_key"})
     assert agent_mod.plan_signs({**resp, "auth": "chatgpt", "api_base": "http://127.0.0.1:1/v1"})   # asked for
     assert not agent_mod.plan_signs({"provider": "anthropic", "auth": "auto"})
+
+
+@pytest.fixture()
+def fake_claude(monkeypatch):
+    srv = FakeClaudeAuth()
+    monkeypatch.setenv("FREEHAND_CLAUDE_AUTH_BASE", srv.url)
+    monkeypatch.setenv("FREEHAND_CLAUDE_API_BASE", srv.url)
+    yield srv
+    srv.close()
+
+
+def claude_browser(*, seen=None):
+    """Plays the user's browser: records the authorize URL, then lands on the callback with a code."""
+    def open_browser(url):
+        parts = urllib.parse.urlsplit(url)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
+        if seen is not None:
+            seen.update(q)
+            seen["path"] = parts.path
+        params = {"code": "code-1", "state": q["state"]}
+        urllib.request.urlopen(f"{q['redirect_uri']}?{urllib.parse.urlencode(params)}").read()
+    return open_browser
+
+
+def test_claude_sign_in_stores_the_subscription_credential_privately(fake_claude, isolated_home):
+    store = auth.Store()
+    seen: dict = {}
+    record = auth.claude_login(store, port=0, open_browser=claude_browser(seen=seen), notify=lambda s: None)
+
+    assert seen["path"] == "/oauth/authorize"
+    assert seen["client_id"] == auth.CLAUDE_CLIENT_ID and seen["response_type"] == "code"
+    assert seen["code_challenge_method"] == "S256" and seen["code"] == "true"
+    assert "user:inference" in seen["scope"].split()
+    assert seen["redirect_uri"].startswith("http://localhost:")
+    assert seen["redirect_uri"].endswith("/callback")
+
+    form = fake_claude.forms[0]
+    assert form["grant_type"] == "authorization_code" and form["code"] == "code-1"
+    assert form["state"] == seen["state"] and form["client_id"] == auth.CLAUDE_CLIENT_ID
+    assert form["redirect_uri"] == seen["redirect_uri"]
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(form["code_verifier"].encode()).digest()).rstrip(b"=").decode()
+    assert challenge == seen["code_challenge"]
+
+    assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+    assert store.has_claude_login()
+    saved = json.loads(store.path.read_text())["claude"]
+    assert saved["email"] == "dev@example.com" and saved["account_id"] == "acct-1"
+    assert (saved["org_id"], saved["org_name"]) == ("org-1", "Personal")
+    assert saved["refresh_token"] == "refresh-1" and record["access_token"] == "access-1"
+    assert store.claude_access_token() == "access-1"
+
+
+def test_claude_refresh_rotates_tokens_with_oauth_identity_headers(fake_claude, isolated_home):
+    store = auth.Store()
+    store.set_claude({"access_token": "access-0", "refresh_token": "refresh-0",
+                      "expires_at": time.time() + 10})
+    assert store.claude_access_token() == "access-1"
+    assert fake_claude.forms[0] == {"grant_type": "refresh_token", "client_id": auth.CLAUDE_CLIENT_ID,
+                                    "refresh_token": "refresh-0"}
+    headers = fake_claude.headers[0]
+    assert headers["anthropic-beta"] == "oauth-2025-04-20"
+    assert "userOAuthProvider" in headers["user-agent"]
+    record = store.claude()
+    assert record["access_token"] == "access-1" and record["refresh_token"] == "refresh-1"
+    assert store.claude_access_token() == "access-1" and len(fake_claude.forms) == 1     # still valid
+
+
+def test_claude_terminal_refresh_error_clears_the_tokens(fake_claude, isolated_home):
+    store = auth.Store()
+    store.set_claude({"access_token": "access-0", "refresh_token": "refresh-0",
+                      "expires_at": time.time() + 10})
+    fake_claude.refresh_error = "invalid_grant"
+    with pytest.raises(auth.NeedLogin):
+        store.claude_access_token()
+    record = store.claude()
+    assert "access_token" not in record and "refresh_token" not in record
+    assert not store.has_claude_login()
+
+
+def test_claude_logout_forgets_the_record(isolated_home):
+    store = auth.Store()
+    assert auth.claude_logout(store) is False
+    store.set_claude({"access_token": "access-0", "refresh_token": "refresh-0",
+                      "expires_at": time.time() + 3600})
+    assert auth.claude_logout(store) is True
+    assert store.claude() is None
+    assert auth.claude_logout(store) is False
+
+
+def test_a_claude_sign_in_signs_only_anthropic_at_its_own_address(monkeypatch, isolated_home):
+    from freehand.runtime import agent as agent_mod
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(auth.Store, "has_claude_login", lambda self: True)
+    cfg = {"provider": "anthropic", "auth": "auto"}
+    assert agent_mod.claude_signs(cfg)
+    assert not agent_mod.claude_signs({**cfg, "provider": "openai-responses"})
+    assert not agent_mod.claude_signs({**cfg, "api_base": "http://127.0.0.1:18990"})
+    assert not agent_mod.claude_signs({**cfg, "auth": "api_key"})
+    assert not agent_mod.claude_signs({**cfg, "auth": "none"})
+    assert agent_mod.claude_signs({**cfg, "auth": "claude"})                        # asked for
+    assert not agent_mod.claude_signs({**cfg, "auth": "claude", "api_base": "http://127.0.0.1:18990"})
+    auth.Store().set_api_key("ANTHROPIC_API_KEY", "sk-ant-test")
+    assert not agent_mod.claude_signs(cfg)                                          # a key of its own wins
