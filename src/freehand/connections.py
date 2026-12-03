@@ -90,9 +90,11 @@ def credential(config: dict) -> dict:
     if mode == "none":
         source = "none"
     else:
-        from freehand.runtime.agent import plan_signs
+        from freehand.runtime.agent import claude_signs, plan_signs
         if plan_signs(config):
             source = "sign-in" if auth.Store().has_login() else ""
+        elif claude_signs(config):
+            source = "sign-in" if auth.Store().has_claude_login() else ""
         elif os.environ.get(env):
             source = "environment"
         elif auth.Store().api_keys().get(env):
@@ -111,6 +113,8 @@ def overview() -> dict:
          "auth": "api_key"}},
         {"id": "chatgpt", "name": "ChatGPT sign-in", "config": {"provider": providers.RESPONSES,
          "auth": "chatgpt"}},
+        {"id": "claude", "name": "Claude Pro/Max sign-in", "config": {"provider": providers.ANTHROPIC,
+         "auth": "claude", "model": "claude-opus-5-5"}},
         {"id": "ollama", "name": "Ollama (local)", "config": {"provider": providers.CHAT,
          "api_base": "http://localhost:11434/v1", "auth": "none"}},
         {"id": "lmstudio", "name": "LM Studio (local)", "config": {"provider": providers.CHAT,

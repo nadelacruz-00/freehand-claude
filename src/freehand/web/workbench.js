@@ -1126,7 +1126,8 @@
       // the exact ID stays in the tooltip and in what is saved
       const modelOf = (p) => p.config.model || p.default_model || "";
       const nameOf = (id) => id ? [modelLabel(id), modelSource(id)].filter(Boolean).join(" · ") : "";
-      const signs = (p) => p.config.auth === "chatgpt" || (serviceOf(p)?.id === "chatgpt");
+      const signs = (p) => p.config.auth === "chatgpt" || p.config.auth === "claude"
+        || (serviceOf(p)?.id === "chatgpt") || (serviceOf(p)?.id === "claude");
       const state = (p) => p.credential?.ready ? ["ok", tr("Ready", "可以使用")]
         : signs(p) ? ["warn", tr("Needs you to sign in", "需要登录")] : ["warn", tr("Needs an API key", "需要 API 密钥")];
       const save = async (p, change, key = null) => {
@@ -1226,6 +1227,14 @@
         // the key first when it is missing: nothing else works without it
         const keyRow = () => {
           if (p.config.auth === "none") return sub(tr("Key", "密钥"), tr("Not needed for this service.", "这个服务不需要密钥。"));
+          if (p.config.auth === "claude") {
+            if (p.credential?.ready) return sub(tr("Claude", "Claude"),
+              tr("Signed in with your Claude Pro/Max plan.", "已用你的 Claude Pro/Max 订阅登录。"));
+            return sub(tr("Claude", "Claude"), tr("Sign in with your Claude plan to use it.", "用你的 Claude 订阅登录后即可使用。"),
+              button(tr("Sign in with Claude", "使用 Claude 登录"),
+                () => signIn(() => request("connections").then((d) => { data = d; if (active(body)) draw(); }), "claude"),
+                "ink"));
+          }
           if (signs(p)) {
             if (p.credential?.ready) return sub(tr("ChatGPT", "ChatGPT"), tr("Signed in with your ChatGPT plan.",
               "已用你的 ChatGPT 订阅登录。"));
@@ -1356,6 +1365,7 @@
             tile.type = "button";
             tile.dataset.service = preset.id;
             const hint = preset.id === "chatgpt" ? tr("Your ChatGPT plan, no key", "用 ChatGPT 订阅，无需密钥")
+              : preset.id === "claude" ? tr("Your Claude plan, no key", "用 Claude 订阅，无需密钥")
               : ["ollama", "lmstudio"].includes(preset.id) ? tr("Runs on this computer", "在本机运行")
                 : preset.id === "custom" ? tr("Any compatible endpoint", "任意兼容接口") : tr("API key", "API 密钥");
             const words = el("span", "words");
@@ -1373,7 +1383,8 @@
         const back = button(tr("Other services", "选择其他服务"), () => { modelsView.adding = "pick"; draw(); },
           "quiet-btn back-link");
         back.prepend(icon("back"));
-        const name = preset.id === "chatgpt" ? "ChatGPT" : preset.id === "custom" ? "" : preset.name;
+        const name = preset.id === "chatgpt" ? "ChatGPT" : preset.id === "claude" ? "Claude"
+          : preset.id === "custom" ? "" : preset.name;
         nodes.push(back, heading(tr(`Connect ${name || "a compatible service"}`,
           `连接 ${name || "兼容服务"}`), ...(cancel ? [cancel] : [])));
         const rows = [];
@@ -1449,12 +1460,17 @@
           nodes.push(actions(tr("Opens ChatGPT in your browser to sign in.", "将在浏览器中打开 ChatGPT 登录。"),
             button(ready ? tr("Add", "添加") : tr("Sign in with ChatGPT", "使用 ChatGPT 登录"),
               () => ready ? create() : signIn(create), "ink")));
+        } else if (preset.id === "claude") {
+          const ready = data.items.some((p) => p.config.auth === "claude" && p.credential?.ready);
+          nodes.push(actions(tr("Opens Claude in your browser to sign in.", "将在浏览器中打开 Claude 登录。"),
+            button(ready ? tr("Add", "添加") : tr("Sign in with Claude", "使用 Claude 登录"),
+              () => ready ? create() : signIn(create, "claude"), "ink")));
         } else nodes.push(actions("", button(tr("Add connection", "添加连接"), create, "ink")));
         return nodes;
       };
       // ChatGPT's sign-in happens in the browser; this waits for it, then goes on
-      const signIn = async (then) => {
-        const { signin } = await api("/api/login", { service: "chatgpt" });
+      const signIn = async (then, service = "chatgpt") => {
+        const { signin } = await api("/api/login", { service });
         if (signin.error || !signin.url) throw new Error(signin.error || tr("The sign-in could not start.",
           "无法开始登录。"));
         window.open(signin.url, "_blank", "noopener");

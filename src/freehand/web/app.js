@@ -3027,6 +3027,7 @@ function welcome(still = false) {
     const tiles = el("div", "setup-tiles");
     for (const [name, detail, tab] of [
       ["ChatGPT", "Use your ChatGPT plan", "chatgpt"],
+      ["Claude", "Use your Claude plan", "claude"],
       ["OpenAI", "API key", "openai"],
       ["Anthropic", "Claude models", "anthropic"],
       ["More services", "DeepSeek, OpenRouter, Gemini, Kimi, Qwen…", "more"]]) {

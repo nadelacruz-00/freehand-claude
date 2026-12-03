@@ -437,6 +437,12 @@ class Hub:
         rows = [{"id": "chatgpt", "label": "ChatGPT", "present": signed_in, "source": "sign-in" if signed_in else "",
                  "detail": str(acct.get("email") or acct.get("plan") or "") if signed_in else "", "primary": True}]
         rows[0]["name"] = "ChatGPT"
+        claude = store.claude() or {}
+        claude_in = bool(claude.get("refresh_token"))
+        rows.append({"id": "claude", "label": "Claude", "name": "Claude Pro/Max",
+                     "present": claude_in, "source": "sign-in" if claude_in else "",
+                     "detail": str(claude.get("email") or claude.get("plan") or "") if claude_in else "",
+                     "provider": providers.ANTHROPIC, "primary": True})
         saved = store.api_keys()
         for name, (label, prov, env) in KEYS.items():
             source = "environment" if os.environ.get(env) else "saved" if saved.get(env) else ""
@@ -458,6 +464,8 @@ class Hub:
         base = str(s.get("api_base") or own).rstrip("/")
         if name == providers.RESPONSES:
             return None if base != own else "chatgpt" if plan_signs(s) else "openai"
+        if name == providers.ANTHROPIC and str(s.get("auth") or "") == "claude":
+            return "claude" if base == own else None
         for key, spec in session.SERVICES.items():
             if spec["provider"] == name and str(spec.get("api_base") or own).rstrip("/") == base:
                 return key
@@ -499,6 +507,9 @@ class Hub:
         if service == "chatgpt":
             session.set_default_provider(providers.RESPONSES, self.preset(service))
             return
+        if service == "claude":
+            session.set_default_provider(providers.ANTHROPIC, self.preset(service))
+            return
         if service not in KEYS:
             raise ApiError(400, f"Unknown service {service!r}.")
         session.set_default_provider(KEYS[service][1], self.preset(service))
@@ -509,6 +520,8 @@ class Hub:
         one provider, and auth says which of the two signs (without it the sign-in always would)."""
         if service == "chatgpt":
             return {"auth": "auto"}
+        if service == "claude":
+            return {"auth": "claude", "model": "claude-opus-5-5"}
         if service == "openai":
             return {"auth": "api_key"}
         preset = session.SERVICES.get(service) or {}
@@ -522,11 +535,13 @@ class Hub:
             store.set_api_key(KEYS[service][2], None)
         elif service == "chatgpt":
             auth.logout(store)
+        elif service == "claude":
+            auth.claude_logout(store)
         else:
             raise ApiError(400, "There is no such credential.")
 
-    def sign_in(self) -> dict[str, Any]:
-        """Start the ChatGPT sign-in: the browser part happens at the address returned, and settings() says when
+    def sign_in(self, service: str = "chatgpt") -> dict[str, Any]:
+        """Start a browser sign-in: the browser part happens at the address returned, and settings() says when
         it is done."""
         state: dict[str, Any] = {"url": None, "error": None, "done": False}
         ready = threading.Event()
@@ -537,7 +552,10 @@ class Hub:
 
         def run() -> None:
             try:
-                auth.login(auth.Store(), open_browser=opened, notify=lambda text: None)
+                if service == "claude":
+                    auth.claude_login(auth.Store(), open_browser=opened, notify=lambda text: None)
+                else:
+                    auth.login(auth.Store(), open_browser=opened, notify=lambda text: None)
                 state["done"] = True
             except Exception as exc:  # noqa: BLE001  (AuthError, a port in use, no network: all are told to the person)
                 state["error"] = str(exc) or exc.__class__.__name__
@@ -1018,8 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
                 session.save_setting(key, value)
             return hub.settings(hub.location(data))
         if parts == ["api", "login"]:
-            if data.get("service") == "chatgpt":
-                return {"signin": hub.sign_in()}
+            if data.get("service") in ("chatgpt", "claude"):
+                return {"signin": hub.sign_in(str(data["service"]))}
             hub.save_key(str(data.get("service")), str(data.get("key") or ""),
                          make_default=bool(data.get("default")))
             return hub.settings(hub.location(data))

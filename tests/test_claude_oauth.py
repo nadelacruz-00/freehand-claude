@@ -118,6 +118,18 @@ def test_login_claude_makes_the_subscription_the_default(monkeypatch, isolated_h
     assert seen == {"provider": providers.ANTHROPIC, "extra": {"model": "claude-opus-5-5", "auth": "claude"}}
 
 
+def test_a_connection_is_ready_with_the_claude_sign_in(isolated_home):
+    from freehand import connections
+
+    auth.Store().set_claude({"email": "dev@example.com", "refresh_token": "r", "access_token": "a",
+                             "expires_at": 0})
+    config = {"provider": providers.ANTHROPIC, "auth": "claude",
+              "api_base": providers.get(providers.ANTHROPIC).api_base}
+    assert connections.credential(config) == {"source": "sign-in", "variable": "ANTHROPIC_API_KEY",
+                                              "ready": True, "saved": False}
+    assert not connections.credential({**config, "auth": "api_key"})["ready"]
+
+
 def test_claude_logout_removes_the_subscription(monkeypatch, isolated_home):
     store = auth.Store()
     store.set_claude({"email": "dev@example.com", "refresh_token": "r"})
