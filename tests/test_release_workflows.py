@@ -126,6 +126,11 @@ def test_packaging_uses_validated_sources_and_smoke_tests_the_native_bundle_inst
     assert 'FREEHAND_HOME="$(mktemp -d)" desktop/runtime/freehand/freehand --version' in bundle
 
 
+def test_publishing_takes_only_the_installer_artifacts_not_test_results():
+    publish = job((WORKFLOWS / "desktop-release.yml").read_text(), "publish")
+    assert "gh run download '${{ github.run_id }}' --pattern 'Freehand-*' --dir" in publish
+
+
 def test_windows_installers_leave_the_cli_to_wsl2_and_name_the_source_to_install_there():
     for name in ("desktop-release.yml", "desktop-build.yml"):
         source = (WORKFLOWS / name).read_text()
@@ -169,7 +174,8 @@ def test_release_collects_installers_and_joins_the_update_feed(tmp_path):
     release = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(release)
     for label, key, files in (("macos-arm64", "darwin-aarch64", ["macos/Freehand.app.tar.gz", "dmg/Freehand.dmg"]),
-                              ("linux-arm64", "linux-aarch64", ["deb/Freehand_0.1.1_arm64.deb"]),
+                              ("linux-arm64", "linux-aarch64", ["deb/Freehand_0.1.1_arm64.deb",
+                                                                "appimage/linuxdeploy-07333c6-x86_64.AppImage"]),
                               ("windows-x64", "windows-x86_64", ["nsis/Freehand_0.1.1_x64-setup.exe",
                                                                  "msi/Freehand_0.1.1_x64_en-US.msi"])):
         bundle = tmp_path / label
@@ -180,6 +186,7 @@ def test_release_collects_installers_and_joins_the_update_feed(tmp_path):
                 (bundle / (name + ".sig")).write_text(f"signed {name}\n")
         release.collect(bundle, tmp_path / "out", label, key, True)
     out = sorted(path.name for path in (tmp_path / "out").iterdir())
+    assert not any(name.startswith("linuxdeploy") for name in out), "a build tool is not a release asset"
     assert "Freehand_macos-arm64.app.tar.gz" in out and "Freehand.dmg" in out
     feed = release.manifest(tmp_path / "out", "0.1.1", "microsoft/FreeHand")
     platforms = feed["platforms"]

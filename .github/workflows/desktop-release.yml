@@ -164,7 +164,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Merge and verify all release assets
         run: |
-          gh run download '${{ github.run_id }}' --dir "$RUNNER_TEMP/desktop-artifacts"
+          gh run download '${{ github.run_id }}' --pattern 'Freehand-*' --dir "$RUNNER_TEMP/desktop-artifacts"
           version=$(node -p "require('./desktop/package.json').version")
           python .github/scripts/desktop_release.py merge "$RUNNER_TEMP/desktop-artifacts" \
             "$RUNNER_TEMP/desktop-release" "$version" "$RELEASE_CHANNEL" "$MAC_SIGNED" '${{ github.repository }}'

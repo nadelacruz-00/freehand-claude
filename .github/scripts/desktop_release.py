@@ -62,7 +62,9 @@ def collect(bundle: Path, out: Path, label: str, key: str, mac_signed: bool = Tr
     """Copies installers (and their update signatures) to *out*; returns this job's updater entries."""
     out.mkdir(parents=True, exist_ok=True)
     entries: dict[str, dict[str, str]] = {}
-    for file in sorted(p for p in bundle.rglob("*") if p.is_file() and p.name.endswith(INSTALLERS)):
+    # only Freehand's own: the bundle folder also keeps tools that Tauri downloads, such as linuxdeploy's AppImage
+    for file in sorted(p for p in bundle.rglob("*") if p.is_file() and p.name.startswith("Freehand")
+                       and p.name.endswith(INSTALLERS)):
         # both macOS jobs name their update archive Freehand.app.tar.gz: one release needs them apart
         name = f"Freehand_{label}.app.tar.gz" if file.name.endswith(".app.tar.gz") else file.name
         shutil.copy2(file, out / name)
