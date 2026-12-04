@@ -1,6 +1,6 @@
 [package]
 name = "freehand-desktop"
-version = "0.1.1"
+version = "0.1.2"
 description = "A local-first AI workbench with a bundled Freehand CLI."
 authors = ["Microsoft Corporation"]
 license = "MIT"

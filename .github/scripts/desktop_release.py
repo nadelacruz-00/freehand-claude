@@ -147,7 +147,8 @@ def publish(out: Path, version: str, channel: str, mac_signed: bool, repository:
     notes = [f"Desktop {channel} build. Verify installation and upgrades on each target before publishing."]
     if not mac_signed:
         notes.append("macOS previews are ad-hoc signed, not notarized. Install manually; no in-place Mac updates.")
-    notes.append("The Windows build is a preview: the Freehand CLI does not support native Windows yet.")
+    notes.append("On Windows the app runs the Freehand CLI in WSL2: run `wsl --install` once, then install Freehand "
+                 "in WSL2 with the command the app shows.")
     notes.append("Users of the Electron builds (0.1.0/0.1.1) must install this release manually once.")
     files = [str(path) for path in sorted(out.iterdir())]
     gh("release", "create", tag, *files, "--repo", repository, "--draft", "--target", commit,

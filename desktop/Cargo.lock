@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "freehand-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "freehand-desktop-core",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "freehand-desktop-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "semver",
  "serde_json",

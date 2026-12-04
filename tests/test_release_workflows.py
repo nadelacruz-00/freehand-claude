@@ -133,6 +133,7 @@ def test_windows_installers_leave_the_cli_to_wsl2_and_name_the_source_to_install
                 "bundle=src-tauri/tauri.bundle.json") in source
         assert 'npx tauri build --config "$bundle"' in source
         assert "FREEHAND_INSTALL_SPEC: git+https://github.com/${{ github.repository }}@${{ github.ref_name }}" in source
+        assert "FREEHAND_RELEASE_REPOSITORY: ${{ github.repository }}" in source   # a fork updates to its own
     test_build = (WORKFLOWS / "desktop-build.yml").read_text()
     assert test_build.index("Vampire/setup-wsl@") < test_build.index("Smoke test the built app")
     assert 'FREEHAND_INSTALL_SPEC="$PWD" sh install.sh' in test_build

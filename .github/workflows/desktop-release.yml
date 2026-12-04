@@ -107,6 +107,8 @@ jobs:
         env:
           # the Windows app installs this source in WSL2
           FREEHAND_INSTALL_SPEC: git+https://github.com/${{ github.repository }}@${{ github.ref_name }}
+          # and updates to this repository's releases
+          FREEHAND_RELEASE_REPOSITORY: ${{ github.repository }}
         working-directory: desktop
         run: |
           # On Windows the CLI runs in WSL2: its installers carry no CLI of their own
@@ -123,7 +125,8 @@ jobs:
           updater='{}'
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TAURI_UPDATER_PUBKEY" ]; then
             updater=$(node -e 'console.log(JSON.stringify({bundle: {createUpdaterArtifacts: true},
-              plugins: {updater: {pubkey: process.env.TAURI_UPDATER_PUBKEY}}}))')
+              plugins: {updater: {pubkey: process.env.TAURI_UPDATER_PUBKEY, endpoints: [
+                `https://github.com/${process.env.FREEHAND_RELEASE_REPOSITORY}/releases/latest/download/latest.json`]}}}))')
           else
             unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi

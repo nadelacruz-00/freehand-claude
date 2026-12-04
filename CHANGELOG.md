@@ -6,6 +6,8 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-04
+
 ### Changed
 - The desktop app is now built with Tauri instead of Electron: smaller installers that use the system's webview.
   Release builds now also include Linux arm64 (deb) and a Windows x64 preview (NSIS and MSI). Saved window state and

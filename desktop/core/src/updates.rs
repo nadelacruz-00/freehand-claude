@@ -3,14 +3,25 @@
 use semver::Version;
 use serde_json::Value;
 
-pub const RELEASES: &str = "https://github.com/microsoft/FreeHand/releases";
-pub const API: &str = "https://api.github.com/repos/microsoft/FreeHand/releases";
+/// The repository whose releases the app updates to: a fork's builds name the fork (`owner/name`).
+pub const REPOSITORY: &str = match option_env!("FREEHAND_RELEASE_REPOSITORY") {
+    Some(repository) => repository,
+    None => "microsoft/FreeHand",
+};
+
+pub fn releases() -> String {
+    format!("https://github.com/{REPOSITORY}/releases")
+}
+
+pub fn api() -> String {
+    format!("https://api.github.com/repos/{REPOSITORY}/releases")
+}
 
 /// The API address that lists a channel's candidates: the latest stable release, or the latest 100 of any kind.
 pub fn discovery_url(channel: &str) -> Option<String> {
     match channel {
-        "stable" => Some(format!("{API}/latest")),
-        "preview" => Some(format!("{API}?per_page=100")),
+        "stable" => Some(format!("{}/latest", api())),
+        "preview" => Some(format!("{}?per_page=100", api())),
         _ => None,
     }
 }
@@ -61,7 +72,7 @@ pub fn download_url(release: &Value, os: &str, arch: &str, package: &str) -> (St
     let tag = release.get("tag_name").and_then(Value::as_str).unwrap_or("");
     let assets = release.get("assets").and_then(Value::as_array).cloned().unwrap_or_default();
     for name in installer_names(tag.trim_start_matches('v'), os, arch, package) {
-        let url = format!("{RELEASES}/download/{tag}/{}", url::form_urlencoded::byte_serialize(name.as_bytes())
+        let url = format!("{}/download/{tag}/{}", releases(), url::form_urlencoded::byte_serialize(name.as_bytes())
             .collect::<String>());
         let listed = assets.iter().any(|asset| asset.get("name").and_then(Value::as_str) == Some(&name)
             && asset.get("browser_download_url").and_then(Value::as_str) == Some(&url));
@@ -69,7 +80,7 @@ pub fn download_url(release: &Value, os: &str, arch: &str, package: &str) -> (St
             return (url, true);
         }
     }
-    (format!("{RELEASES}/tag/{tag}"), false)
+    (format!("{}/tag/{tag}", releases()), false)
 }
 
 /// Whether this installation can replace itself: a signed Mac app, a Windows installer, or a Linux AppImage or deb.
@@ -85,7 +96,7 @@ pub fn installs_in_place(os: &str, package: &str, mac_signed: bool) -> bool {
 
 /// The feed of one release, pinned so a preview channel does not follow GitHub's stable-only /latest address.
 pub fn feed_url(tag: &str) -> String {
-    format!("{RELEASES}/download/{tag}/latest.json")
+    format!("{}/download/{tag}/latest.json", releases())
 }
 
 /// The service heartbeat once a minute: after two missed pings the service is started again, and a busy older build
@@ -120,13 +131,13 @@ mod tests {
         assert_eq!(tag(latest_release(&releases, "0.2.1-beta.1", "preview").unwrap()), None, "never equal or older");
         assert!(latest_release(&releases, "not-a-version", "preview").is_err());
         assert!(latest_release(&releases, "0.1.1", "nightly").is_err());
-        assert_eq!(discovery_url("stable").unwrap(), format!("{API}/latest"));
+        assert_eq!(discovery_url("stable").unwrap(), format!("{}/latest", api()));
         assert!(discovery_url("nightly").is_none());
     }
 
     #[test]
     fn the_download_matches_this_computer_or_falls_back_to_the_release_page() {
-        let base = format!("{RELEASES}/download/v0.2.0/");
+        let base = format!("{}/download/v0.2.0/", releases());
         let release = json!({ "tag_name": "v0.2.0", "assets": [
             { "name": "Freehand_0.2.0_aarch64.dmg",
               "browser_download_url": base.clone() + "Freehand_0.2.0_aarch64.dmg" },
@@ -136,7 +147,7 @@ mod tests {
         ] });
         assert_eq!(download_url(&release, "macos", "aarch64", ""), (base.clone() + "Freehand_0.2.0_aarch64.dmg", true));
         assert_eq!(download_url(&release, "linux", "x86_64", "rpm"), (base + "Freehand-0.2.0-1.x86_64.rpm", true));
-        let page = (format!("{RELEASES}/tag/v0.2.0"), false);
+        let page = (format!("{}/tag/v0.2.0", releases()), false);
         assert_eq!(download_url(&release, "macos", "x86_64", ""), page, "never the other architecture's DMG");
         assert_eq!(download_url(&release, "windows", "x86_64", "nsis"), page, "only the official address");
         assert_eq!(installer_names("0.2.0", "linux", "aarch64", "deb"), ["Freehand_0.2.0_arm64.deb"]);
@@ -144,7 +155,7 @@ mod tests {
         assert!(!installs_in_place("macos", "", false) && installs_in_place("macos", "", true));
         assert!(installs_in_place("linux", "deb", false) && !installs_in_place("linux", "rpm", false));
         assert!(!installs_in_place("linux", "", false), "an unpacked build downloads by hand");
-        assert_eq!(feed_url("v0.2.0"), format!("{RELEASES}/download/v0.2.0/latest.json"));
+        assert_eq!(feed_url("v0.2.0"), format!("{}/download/v0.2.0/latest.json", releases()));
     }
 
     #[test]

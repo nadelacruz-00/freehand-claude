@@ -57,6 +57,8 @@ jobs:
         env:
           # the Windows app installs this source in WSL2
           FREEHAND_INSTALL_SPEC: git+https://github.com/${{ github.repository }}@${{ github.ref_name }}
+          # and updates to this repository's releases
+          FREEHAND_RELEASE_REPOSITORY: ${{ github.repository }}
         working-directory: desktop
         run: |
           # On Windows the CLI runs in WSL2: its installers carry no CLI of their own
