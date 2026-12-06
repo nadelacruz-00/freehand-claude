@@ -49,6 +49,17 @@ pub fn trusted(page: &str, allowed: Option<&str>) -> bool {
     }
 }
 
+/// An HTML file's preview from the service (`html_preview.py`): its own loopback port, a grant of 32 URL-safe
+/// characters, then the file. The page shows it in a sandboxed frame, whose loading the webview also asks about.
+pub fn html_preview(address: &str) -> bool {
+    let Ok(url) = url::Url::parse(address) else { return false };
+    let mut parts = url.path().trim_start_matches('/').splitn(2, '/');
+    let grant = parts.next().unwrap_or("");
+    url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port().is_some()
+        && grant.len() == 32 && grant.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && parts.next().is_some_and(|file| !file.is_empty())
+}
+
 /// The `#...` of an address, which names the open session.
 pub fn fragment(address: &str) -> String {
     Url::parse(address).ok().and_then(|url| url.fragment().map(|f| format!("#{f}"))).unwrap_or_default()
@@ -84,6 +95,12 @@ mod tests {
         assert!(!trusted("http://127.0.0.1:8123/", None));
         assert_eq!(token("http://127.0.0.1:8123/?token=abc"), "abc");
         assert_eq!(fragment("http://127.0.0.1:8123/#s1"), "#s1");
+        let grant = "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9";
+        assert!(html_preview(&format!("http://127.0.0.1:40123/{grant}/page.html")));
+        assert!(!html_preview(&format!("http://127.0.0.1:40123/{grant}/")), "a file is named");
+        assert!(!html_preview("http://127.0.0.1:40123/short/page.html"));
+        assert!(!html_preview(&format!("https://example.com:40123/{grant}/page.html")));
+        assert!(!html_preview(&format!("http://localhost:40123/{grant}/page.html")));
         assert_eq!(fragment("http://127.0.0.1:8123/"), "");
     }
 }

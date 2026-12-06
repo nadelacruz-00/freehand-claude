@@ -359,7 +359,8 @@ fn create_window(app: &AppHandle, url: &str) -> tauri::Result<()> {
         // The window shows Freehand's own page and nothing else: links the model writes open in the browser.
         .on_navigation(move |url| {
             let allowed = navigation.state::<Shell>().allowed_origin();
-            if fhcore::trusted(url.as_str(), allowed.as_deref()) { return true; }
+            // the service's HTML previews load in a sandboxed frame, which the webview also asks about
+            if fhcore::trusted(url.as_str(), allowed.as_deref()) || fhcore::html_preview(url.as_str()) { return true; }
             open_external(&navigation, url.as_str());
             false
         })
